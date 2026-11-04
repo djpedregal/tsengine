@@ -1,0 +1,12 @@
+CXX_STD = CXX17
+# -include RcppArmadillo.h forces every translation unit (including
+# tfcommon.cpp/modelspec.cpp/auxtf.cpp/modeltf.cpp/qnpp.cpp, which
+# just do `#include <armadillo>`) to see RcppArmadillo's config macros
+# (ARMA_EXTRA_MAT_PROTO etc.) BEFORE armadillo.h is first processed.
+# Without this, arma::Mat/Col/Row get a different in-memory layout in
+# TUs that only include <armadillo> directly vs. TUs that include
+# <RcppArmadillo.h> first -- a silent ODR violation (sizeof(arma::vec)
+# differed by 16 bytes) that corrupts every struct crossing that
+# boundary.
+PKG_CPPFLAGS = -I. -include RcppArmadillo.h
+PKG_LIBS = $(LAPACK_LIBS) $(BLAS_LIBS) $(FLIBS)

@@ -1,0 +1,9 @@
+^.*\.Rproj$
+^\.Rproj\.user$
+^\.Rhistory$
+^[A-Z]+\.md$
+^main\.R$
+^demo[0-9]+\.m$
+^.*\.dat$
+^tools$
+^\.[a-z]+$

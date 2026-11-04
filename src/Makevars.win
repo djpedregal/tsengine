@@ -1,0 +1,4 @@
+CXX_STD = CXX17
+# See Makevars for why -include RcppArmadillo.h is required here.
+PKG_CPPFLAGS = -I. -include RcppArmadillo.h
+PKG_LIBS = $(LAPACK_LIBS) $(BLAS_LIBS) $(FLIBS)

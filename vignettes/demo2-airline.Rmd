@@ -1,0 +1,229 @@
+---
+title: "Airline passengers with tf() and ets()"
+author: "Diego J. Pedregal"
+# date: "`r format(Sys.Date(), '%Y')`"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Airline passengers with tf() and ets()}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>", fig.width = 7, fig.height = 4.2,
+                      out.width = "100%")
+has_tsx <- requireNamespace("tsexplorer", quietly = TRUE)
+```
+
+The monthly totals of international airline passengers, 1949--1960, are the
+series Box and Jenkins used to introduce seasonal ARIMA models, and the
+"airline model" fitted to their logarithms is still the benchmark every
+seasonal method is measured against. This vignette fits it, and its
+Exponential Smoothing counterparts, with `tsengine`:
+
+* `tf()`, ARIMA and transfer-function models, by hand and identified
+  automatically;
+* `ets()`, Exponential Smoothing with automatic selection of the type and of
+  a Box-Cox transformation;
+
+with complete data and with missing values. The last year, 1960, is kept out
+from the start: every model is identified and estimated on 1949--1959 and
+forecasts the twelve months of 1960, which are then compared with the
+actual figures. Exploration and forecast evaluation use
+[`tsexplorer`](https://github.com/djpedregal/tsexplorer); the chunks that need
+it are skipped when it is not installed.
+
+```{r pkg, message = FALSE}
+library(tsengine)
+if (has_tsx) library(tsexplorer)
+```
+
+```{r sample}
+y <- window(AirPassengers, end = c(1959, 12))   # 1949-1959; 1960 kept for the forecasts
+```
+
+## The data
+
+```{r band, eval = has_tsx}
+plot(plotband(y, names = "AirPassengers"))
+```
+
+Trend and seasonality, with a seasonal swing that grows with the level: the
+classic case for a transformation. `vboxcox()` evaluates the Box-Cox family
+for $\lambda$ between $-1$ and $1$ (the standard deviation and the mean/SD
+ratio of yearly groups, and a likelihood); the likelihood peaks near
+$\lambda = -0.3$, a little beyond the logarithm. `vtboxplot()` summarizes
+each month across the years: a stable seasonal profile, with the peak in July
+and August.
+
+```{r boxcox, eval = has_tsx}
+plot(vboxcox(y, names = "AirPassengers"))
+plot(vtboxplot(y, s = 12, names = "AirPassengers"))
+```
+
+After the log, one regular and one seasonal difference, the autocorrelations
+that remain are the airline model's signature: significant spikes at lag 1
+and at lag 12 only.
+
+```{r ident, eval = has_tsx}
+dy <- diff(diff(log(y), lag = 12))
+plot(vident(dy, s = 12, names = "(1-B)(1-B12) log(AirPassengers)"))
+```
+
+## The airline model, automatically and by hand
+
+The models of `tf()` below are fitted to the logarithms, through
+`boxcox = "fixed"` with $\lambda = 0$: the table and the parameters are on
+the log scale, while the forecasts (and the filled missing values, later) are
+returned in passengers. Without a model, `tf()` runs Hyndman and Khandakar's
+stepwise search:
+
+```{r tf-auto}
+mAuto <- tf(y, boxcox = "fixed", boxcox_lambda = 0, h = 12)
+mAuto
+```
+
+The search lands on the airline model ARIMA(0,1,1)(0,1,1)$_{12}$. The same
+model can be written by hand. `tf()` takes it as a polynomial expression in
+the backshift operator `B`, numerator over denominator, with any names for the
+parameters; the estimates are those of the automatic search:
+
+```{r tf-hand}
+air <- "(1+a1*B)(1+a12*B12)/(1-B)(1-B12)"
+mAir <- tf(y, model = air, boxcox = "fixed", boxcox_lambda = 0, h = 12)
+mAir
+plot(mAir)
+```
+
+## Missing values
+
+Five consecutive months, observations 100--104 (April to August 1957), are
+deleted:
+
+```{r gaps}
+yg <- y
+yg[100:104] <- NA
+mGap <- tf(yg, boxcox = "fixed", boxcox_lambda = 0, h = 12)
+mGap
+plot(mGap)
+```
+
+`tf()` identifies and estimates the model on the series with its gap: each
+missing value is filled with the model's own one-step prediction, and the
+exact likelihood is computed on the filled series. The model identified is
+the airline model again, with moving averages close to those of the complete
+series. The stepwise search itself ended in an ARIMA(1,0,1)(0,1,1)$_{12}$
+whose autoregressive coefficient was practically 1, a regular difference in
+all but name; when that happens `tf()` replaces the autoregressive factor by
+a difference and estimates the model again. The plot shows the filled values
+(dashed). Since the true values are known, the interpolation can be checked:
+
+```{r gaps-check}
+data.frame(month = c("1957-04", "1957-05", "1957-06", "1957-07", "1957-08"),
+           true = as.numeric(y)[100:104],
+           filled = round(as.numeric(mGap$y0)[100:104]))
+```
+
+The first two months are filled almost exactly; the summer peak, the
+largest values of the gap, is underestimated by up to 5%.
+
+## Exponential Smoothing
+
+`ets()` deals with the growing seasonal swing by estimating a Box-Cox
+transformation (by Guerrero's method, by default) and selecting among
+*additive* models on the transformed scale:
+
+```{r ets-auto}
+eAuto <- ets(y, h = 12)
+eAuto
+```
+
+The transformation found, $\lambda =$ `r round(eAuto$boxcox_lambda, 3)`, is a
+little stronger than the logarithm ($\lambda = 0$), and on that scale the
+model is AA$_{12}$: additive trend and seasonality, the slope held at its lower
+bound. Forecasts and their intervals are back on the original scale; the
+parameters and the table stay on the transformed one.
+
+The `"loglevel"` Box-Cox option decides between levels and logs only, by
+comparing the airline model fitted to each:
+
+```{r ets-loglevel}
+eLog <- ets(y, boxcox = "loglevel", h = 12)
+eLog
+```
+
+The test chooses the logs, and on them the type is AA$_{12}$ again. Which of
+the two models fits the logs better, the airline model or this one? Both
+difference the series by $(1-B)(1-B^{12})$ and are estimated on the same
+observations, so their information criteria are comparable here:
+
+```{r aicc-logs}
+c(airline = mAir$AICc, ets_AA12 = eLog$AICc)
+```
+
+The airline model wins: on the logs, Box and Jenkins' two moving-average
+parameters fit better than the three smoothing constants of AA$_{12}$.
+
+### Exponential Smoothing with missing values
+
+Three months of 1950 (August to October) are deleted, and both versions of
+`ets()` are fitted again:
+
+```{r ets-gaps, echo=FALSE}
+yg2 <- y
+yg2[20:22] <- NA
+eGap <- ets(yg2, h = 12)
+eGapLog <- ets(yg2, boxcox = "loglevel", h = 12)
+c(eGap$auto$best_code, eGapLog$auto$best_code)
+est <- function(m) c(lambda = m$boxcox_lambda, level = m$par[1], slope = m$par[2],
+                     seasonal = m$par[3])
+round(rbind("Guerrero, complete" = est(eAuto), "Guerrero, gaps" = est(eGap),
+            "log-level, complete" = est(eLog), "log-level, gaps" = est(eGapLog)), 4)
+```
+
+The model is AA$_{12}$ again in both cases. Guerrero's $\lambda$ moves a
+little with the gap, from `r round(eAuto$boxcox_lambda, 2)` to
+`r round(eGap$boxcox_lambda, 2)`; the log-level decision, a choice between
+two values only, does not move. The smoothing constants change in the second
+decimal.
+
+## Forecasting 1960
+
+The models fitted above forecast the twelve months of 1960, on the original
+scale (the automatic `tf()` model is the airline model, so it is not
+repeated):
+
+```{r holdout}
+fits <- list("tf airline" = mAir, "tf with gaps" = mGap, "ets" = eAuto, "ets log" = eLog)
+py    <- sapply(fits, function(f) as.numeric(f$py))
+stdpy <- sapply(fits, function(f) as.numeric(f$stdpy))
+```
+
+`faccuracy()` computes the point-forecast errors (bias is forecast minus
+actual) and, from the forecast standard deviations, the coverage, mean width
+and mean interval score of the 95% intervals:
+
+```{r accuracy, eval = has_tsx}
+acc <- faccuracy(as.numeric(AirPassengers), py, stdpy)$table
+rownames(acc) <- names(fits)
+round(acc[, c("bias", "mae", "rmse", "mase", "coverage", "range", "mis")], 2)
+```
+
+In the plot of `fplot()`, with the last two years of the sample before the
+forecasts, F1 to F4 are the models in the order above:
+
+```{r fplot, eval = has_tsx, fig.height = 5.5}
+recent <- as.numeric(window(AirPassengers, start = c(1958, 1)))
+plot(fplot(recent, py, stdpy, forecast = "all", names = "AirPassengers"))
+```
+
+Every model forecasts 1960 too high (positive bias): growth slowed down in
+the last years, and the models extrapolate the trend of the whole decade.
+The ARIMA models of `tf()` are the most accurate, with mean absolute errors
+of about `r round(100 * acc["tf airline", "mae"] / mean(window(AirPassengers, start = 1960)))`%
+of the passengers of 1960; the model fitted to the series with its gap is
+as good, even slightly better. Exponential Smoothing overshoots more, especially with Guerrero's
+transformation, stronger than the logarithm. Every model leaves one month
+of the twelve outside its 95% intervals; those of `ets()` on the logs are
+the narrowest, but its larger errors give it a worse interval score than
+the ARIMA models.

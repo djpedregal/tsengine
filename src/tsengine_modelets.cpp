@@ -1,0 +1,154 @@
+// tsengine_modelets.cpp -- Rcpp glue between R and the C++ tf::modelETS /
+// tf::modelETSauto (modelets.h). Conversion only, same rule as
+// tsengine_modelTF.cpp/tsengine_autoarima.cpp: no ES/type-selection logic is
+// reimplemented here.
+#include <RcppArmadillo.h>
+
+#include "modelets.h"
+#include "tsengine_convert.h"
+
+// [[Rcpp::depends(RcppArmadillo)]]
+
+namespace {
+
+Rcpp::List etsResultToList(const tf::ETSResult &r) {
+  Rcpp::NumericMatrix comp = Rcpp::wrap(r.comp);
+  if (r.comp.n_cols > 0 && r.compNames.size() == r.comp.n_cols) Rcpp::colnames(comp) = Rcpp::wrap(r.compNames);
+  return Rcpp::List::create(
+      Rcpp::Named("e") = r.e,
+      Rcpp::Named("py") = r.py,
+      Rcpp::Named("stdpy") = r.stdpy,
+      Rcpp::Named("comp") = comp,
+      Rcpp::Named("tfout") = r.tfout,
+      Rcpp::Named("par") = r.par,
+      Rcpp::Named("covpar") = r.covpar,
+      Rcpp::Named("y0") = r.y0,
+      Rcpp::Named("AIC") = r.AIC,
+      Rcpp::Named("AICc") = r.AICc,
+      Rcpp::Named("SBC") = r.SBC,
+      Rcpp::Named("HQC") = r.HQC,
+      Rcpp::Named("obj") = r.obj,
+      Rcpp::Named("infoN") = r.infoN,
+      Rcpp::Named("convergenceFlag") = r.convergenceFlag,
+      Rcpp::Named("convergence") = r.convergence,
+      Rcpp::Named("atBound") = r.atBound,
+      Rcpp::Named("table") = r.table);
+}
+
+tf::ETSBounds parseETSBounds(const std::string &b) {
+  if (b == "none") return tf::ETSBounds::None;
+  if (b == "usual") return tf::ETSBounds::Usual;
+  Rcpp::stop("bounds must be \"none\" or \"usual\"");
+}
+
+}  // namespace
+
+// [[Rcpp::export]]
+Rcpp::List tsengine_modelETS_cpp(Rcpp::NumericVector y,
+                                 Rcpp::Nullable<Rcpp::NumericMatrix> u,
+                                 std::vector<std::string> model,
+                                 bool nofs_empty,
+                                 bool nofs_is_count,
+                                 double nofs_count,
+                                 Rcpp::Nullable<Rcpp::NumericMatrix> nofs_future,
+                                 std::string method,
+                                 Rcpp::NumericVector outlier,
+                                 Rcpp::Nullable<Rcpp::NumericVector> par0,
+                                 std::string optimizer,
+                                 int infoCriterionRefN,
+                                 std::string bounds,
+                                 std::vector<int> seasonalPeriods,
+                                 bool components) {
+  tf::ModelETSOptions opts;
+  if (u.isNotNull()) opts.u = Rcpp::as<arma::mat>(u);
+  opts.model = model;
+  opts.seasonalPeriods = seasonalPeriods;
+
+  tf::Nofs nofs;
+  nofs.empty = nofs_empty;
+  nofs.isCount = nofs_is_count;
+  nofs.count = nofs_count;
+  if (nofs_future.isNotNull()) nofs.futureInputs = Rcpp::as<arma::mat>(nofs_future);
+  opts.nofs = nofs;
+
+  opts.method = method;
+  opts.outlier = Rcpp::as<arma::vec>(outlier);
+  if (par0.isNotNull()) opts.par0 = Rcpp::as<arma::vec>(par0);
+  opts.optimizer = tsengine::parseOptimizer(optimizer);
+  opts.infoCriterionRefN = infoCriterionRefN;
+  opts.bounds = parseETSBounds(bounds);
+  opts.components = components;
+
+  tf::ETSResult r = tf::modelETS(Rcpp::as<arma::vec>(y), opts);
+  return etsResultToList(r);
+}
+
+// The decomposition of a fitted ES model, from its pieces (tf::etsDecompose):
+// y on the model scale, the type code and periods it was fitted with, its
+// natural-scale par and its tfout.
+// [[Rcpp::export]]
+Rcpp::NumericMatrix tsengine_etsComponents_cpp(Rcpp::NumericVector y,
+                                               std::string code,
+                                               std::vector<int> seasonalPeriods,
+                                               Rcpp::NumericVector par,
+                                               Rcpp::NumericMatrix tfout) {
+  arma::mat comp;
+  std::vector<std::string> names;
+  tf::etsDecompose(Rcpp::as<arma::vec>(y), code, seasonalPeriods, Rcpp::as<arma::vec>(par),
+                   Rcpp::as<arma::mat>(tfout), comp, names);
+  Rcpp::NumericMatrix out = Rcpp::wrap(comp);
+  Rcpp::colnames(out) = Rcpp::wrap(names);
+  return out;
+}
+
+// [[Rcpp::export]]
+Rcpp::List tsengine_modelETSauto_cpp(Rcpp::NumericVector y,
+                                     std::vector<int> seasonalPeriods,
+                                     std::string method,
+                                     std::string optimizer,
+                                     std::string infoCriterion,
+                                     std::string boxcox,
+                                     double boxcoxLambda,
+                                     double boxcoxSearchLower,
+                                     double boxcoxSearchUpper,
+                                     int h,
+                                     Rcpp::Nullable<Rcpp::NumericMatrix> u,
+                                     std::vector<std::string> inputModels,
+                                     std::string bounds,
+                                     bool components) {
+  tf::AutoETSOptions opts;
+  if (u.isNotNull()) opts.u = Rcpp::as<arma::mat>(u);
+  opts.inputModels = inputModels;
+  opts.seasonalPeriods = seasonalPeriods;
+  opts.method = method;
+  opts.optimizer = tsengine::parseOptimizer(optimizer);
+  opts.infoCriterion = tsengine::parseInfoCriterion(infoCriterion);
+  opts.boxcox = tsengine::parseBoxCoxMode(boxcox);
+  opts.boxcoxLambda = boxcoxLambda;
+  opts.boxcoxSearchLower = boxcoxSearchLower;
+  opts.boxcoxSearchUpper = boxcoxSearchUpper;
+  opts.h = h;
+  opts.bounds = parseETSBounds(bounds);
+  opts.components = components;
+
+  tf::AutoETSResult res = tf::modelETSauto(Rcpp::as<arma::vec>(y), opts);
+
+  Rcpp::List tried(res.tried.size());
+  for (size_t i = 0; i < res.tried.size(); ++i) {
+    const tf::AutoETSCandidate &c = res.tried[i];
+    tried[i] = Rcpp::List::create(
+        Rcpp::Named("code") = c.code,
+        Rcpp::Named("aicc") = c.aicc,
+        Rcpp::Named("score") = c.score,
+        Rcpp::Named("infoN") = c.infoN,
+        Rcpp::Named("ok") = c.ok,
+        Rcpp::Named("par") = c.par);
+  }
+
+  return Rcpp::List::create(
+      Rcpp::Named("bestCode") = res.bestCode,
+      Rcpp::Named("fit") = etsResultToList(res.fit),
+      Rcpp::Named("tried") = tried,
+      Rcpp::Named("boxcoxApplied") = res.boxcoxApplied,
+      Rcpp::Named("boxcoxLambda") = res.boxcoxLambda);
+}

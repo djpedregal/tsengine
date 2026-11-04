@@ -1,0 +1,326 @@
+---
+title: "Hourly electricity demand and prices with tf() and ets()"
+author: "Diego J. Pedregal"
+# date: "`r format(Sys.Date(), '%Y')`"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Hourly electricity demand and prices with tf() and ets()}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>", fig.width = 7, fig.height = 4.2,
+                      out.width = "100%")
+has_tsx <- requireNamespace("tsexplorer", quietly = TRUE)
+```
+
+The data set `electricity_Spain` holds 103 days of hourly load demand and prices
+of the Spanish electricity market, from 1 July 2009: 2472 observations of
+each. Hourly data have two seasonal cycles at once, the day (24 hours) and
+the week (168 hours), so their models reach lags in the hundreds. This
+vignette models both series with the two families of models in `tsengine`:
+
+* `tf()`: ARIMA models, with several seasonal periods, written by hand or
+  identified automatically;
+* `ets()`: Exponential Smoothing, with several seasonal periods too.
+
+Demand comes first: models by hand and automatic, and a surprise in the
+data that outlier detection explains. Then prices. Every model is fitted
+without the last week (Monday 5 to Sunday 11 October) and judged by how well
+it forecasts it. Exploration and forecast evaluation use the package
+[`tsexplorer`](https://github.com/djpedregal/tsexplorer); the chunks that
+need it are skipped when it is not installed.
+
+```{r pkg, message = FALSE}
+library(tsengine)
+if (has_tsx) library(tsexplorer)
+```
+
+The series go into a data frame with a date column: `tf()` and `ets()` read
+the dates and return their forecasts as data frames with the dates of the
+forecast week. Demand is expressed in GWh.
+
+```{r data, echo=FALSE}
+elec <- data.frame(time = seq(as.POSIXct("2009-07-01 00:00", tz = "UTC"), by = "hour",
+                              length.out = nrow(electricity_Spain)),
+                   electricity_Spain)
+elec$demand <- elec$demand / 1000            # GWh
+n <- nrow(elec) - 168                        # the last week is kept for evaluation
+train  <- elec[1:n, ]
+demand <- train[, c("time", "demand")]
+price  <- train[, c("time", "price")]
+```
+
+## The data
+
+```{r plot-data, fig.height = 5.5, echo=FALSE}
+months <- as.POSIXct(paste0("2009-", 7:10, "-01"), tz = "UTC")   # axis ticks
+op <- par(mfrow = c(2, 1), mar = c(2.5, 4, 2, 1))
+plot(elec$time, elec$demand, type = "l", xaxt = "n", xlab = "", ylab = "GWh", main = "Demand")
+axis(1, at = months, labels = month.name[7:10])
+plot(elec$time, elec$price, type = "l", xaxt = "n", xlab = "", ylab = "", main = "Price")
+axis(1, at = months, labels = month.name[7:10])
+par(op)
+```
+
+Both series follow the clock: a cycle every day and a weekly one, with
+lower weekends. Two features stand out. Prices have occasional hours that
+fall far below the rest. And demand drops abruptly in the fourth week and
+never comes back to its July level, while prices show no such break.
+`plotband()` with `overlay = TRUE` draws the fifteen weeks of demand on top
+the first three make a bundle of their own, a quarter above the rest.
+
+```{r weeks, eval = has_tsx}
+plot(plotband(elec$demand, s = 168, overlay = TRUE, names = "demand"))
+```
+
+`vtboxplot()` summarizes each hour of the day across days (each day
+standardized; group $h$ is hour $h-1$). Demand bottoms out at 4--5 am, peaks
+around midday, dips in the afternoon and peaks again at 9 pm. Prices follow
+the same profile, more noisily.
+
+```{r profiles, eval = has_tsx}
+plot(vtboxplot(train$demand, s = 24, names = "demand"))
+plot(vtboxplot(train$price, s = 24, names = "price"))
+```
+
+The periodogram of demand has peaks at periods 24, 12, 8, 6, ...: the daily
+cycle is far from a sine wave and needs all its harmonics, which a seasonal
+difference or a seasonal ARMA factor of period 24 captures at once. The
+weekly cycle sits at the lowest frequencies, next to zero.
+
+```{r spectrum, eval = has_tsx}
+plot(vspectrum(train$demand, names = "demand"))
+```
+
+The scatter of the two series shows the positive association between demand
+and price, with the low-price hours as outliers below the cloud:
+
+```{r scatter, eval = has_tsx}
+plot(vscatter(as.matrix(train[, c("demand", "price")])))
+```
+
+Levels or logs? The test of Gómez and Maravall fits an airline model to the
+levels and to the logs and compares them (with the Jacobian correction).
+With two seasonal periods, it prefers levels for both series:
+
+```{r loglevel}
+c(demand = log_level_test(train$demand, seasonal_periods = c(24, 168))$prefer_logs,
+  price  = log_level_test(train$price,  seasonal_periods = c(24, 168))$prefer_logs)
+```
+
+The test is built into `tf()` and `ets()` as `boxcox = "loglevel"`, used
+throughout below: the models are fitted in levels.
+
+## Demand
+
+### An airline model with two seasonal periods
+
+The autocorrelations of demand after a regular, a daily and a weekly
+difference have significant spikes at lags 24 and 168 and at the crossed
+lags 144 and 192, and little else: the signature of an airline model with
+two seasonal factors, a moving average for each difference.
+
+```{r ident, eval = has_tsx}
+d3 <- diff(diff(diff(train$demand, 168), 24))
+plot(vident(d3, ncoef = 200, s = 24, names = "(1-B)(1-B24)(1-B168) demand"))
+```
+
+It is written as a model string, the noise model as a ratio of polynomials
+in the backshift operator `B`:
+
+```{r airline}
+air <- "(1+a1*B)(1+a24*B24)(1+a168*B168)/(1-B)(1-B24)(1-B168)"
+mAir <- tf(demand, model = air, boxcox = "loglevel", h = 168)
+mAir
+```
+
+The two seasonal moving averages are strong; the regular one is not
+significant. `fplot()` draws its forecasts of the week kept out, after the
+last week of the sample, against the actual demand, with the forecast errors
+below:
+
+```{r airline-plot, eval = has_tsx, fig.height = 5.5}
+week2 <- (n - 167):nrow(elec)                  # the last week of the fit and the forecast week
+plot(fplot(elec$demand[week2], mAir$py$demand, names = "demand"))
+```
+
+### A bigger model by hand
+
+A model string may hold any polynomial, with gaps: this one has 17
+parameters, autoregressive and moving-average lags up to three weeks
+(504 hours), and is fitted to the logs (`boxcox = "fixed"` with
+$\lambda = 0$; the forecasts are still returned in GWh). Exact maximum
+likelihood takes about a second.
+
+```{r big}
+big <- paste0("(1-ma23*B23-ma24*B24-ma25*B25-ma48*B48-ma96*B96)(1-ma168*B168)/",
+              "(1-ar1*B-ar2*B2-ar3*B3-ar4*B4-ar5*B5)(1-ar24*B24-ar48*B48-ar96*B96)",
+              "(1-ar168*B168-ar336*B336-ar504*B504)(1-B)(1-B24)(1-B168)")
+mBig <- tf(demand, model = big, boxcox = "fixed", boxcox_lambda = 0, h = 168)
+mBig
+```
+
+### Automatic identification
+
+Without a model, `tf()` identifies one by the stepwise search of Hyndman
+and Khandakar, here with two seasonal periods. With several periods the
+search and the final estimation use conditional maximum likelihood, which
+keeps them fast:
+
+```{r tf-auto}
+mAuto <- tf(demand, seasonal_periods = c(24, 168), boxcox = "loglevel", h = 168)
+mAuto
+```
+
+The search keeps the daily and weekly differences, with seasonal moving
+averages of order two, and drops the regular difference for an
+autoregressive coefficient of `r round(mAuto$par[5], 2)`: close to a unit
+root, but stationary.
+
+`ets()` chooses among the Exponential Smoothing types with two seasonal
+periods (`NA`, `AA`, `DA`) and without seasonality (`NN`, `AN`, `DN`):
+
+```{r ets-auto}
+eAuto <- ets(demand, seasonal_periods = c(24, 168), boxcox = "loglevel", h = 168)
+eAuto
+setNames(round(sapply(eAuto$auto$tried, `[[`, "aicc"), 3),
+         sapply(eAuto$auto$tried, `[[`, "code"))
+```
+
+The seasonal types are far ahead, and the trend adds nothing: `NA`, a level
+with a daily and a weekly seasonal component. The smoothing constants sum to
+one, the upper limit of the usual region, where the weekly one is held.
+
+### The break of 22 July
+
+Outlier detection explains the drop of the fourth week. Hourly data have
+dozens of unusual hours, so the critical value is set high, at 8, to keep
+the main events only. The outliers found are parameters of the final model,
+named after their type and observation: `LS505` is a level shift at
+observation 505.
+
+```{r outliers}
+mOut <- tf(demand, model = air, boxcox = "loglevel", outlier = 8, h = 168)
+mOut
+```
+
+The largest by far is `LS505`, a level shift at midnight between Tuesday 21
+and Wednesday 22 July, of `r round(-mOut$par[4], 2)` GWh every hour:
+`r round(-100 * mOut$par[4] / mean(elec$demand[337:504]))`% of the demand of
+the week before, from one hour to the next and for good. A few smaller
+shifts follow, among them `LS745`, at midnight on Saturday 1 August, the
+start of the holiday month in Spain. On the daily average demand, with the
+break marked:
+
+```{r outliers-plot, echo=FALSE}
+day <- as.Date(demand$time)
+daily <- tapply(demand$demand, day, mean)
+plot(as.Date(names(daily)), daily, type = "l", xaxt = "n", xlab = "", ylab = "GWh",
+     main = "Daily average demand")
+axis(1, at = as.Date(months), labels = month.name[7:10])
+abline(v = as.Date("2009-07-22"), col = "red", lty = 2)
+```
+
+`ets()` and the automatic `tf()` find the same break. With a nonzero
+`outlier` and no inputs, `tf()` switches to an outlier-robust
+identification: it alternates outlier detection and the order search, so
+that the shift does not distort the choice of the model. Here the model is
+the same as without outliers, and so are the outliers of the airline model;
+Exponential Smoothing keeps only the main shift.
+
+```{r outliers-auto}
+mAutoOut <- tf(demand, seasonal_periods = c(24, 168), boxcox = "loglevel", outlier = 8, h = 168)
+mAutoOut
+eOut <- ets(demand, seasonal_periods = c(24, 168), boxcox = "loglevel", outlier = 8, h = 168)
+eOut
+```
+
+### Forecasting the last week
+
+All the demand models forecast the 168 hours of the week kept out:
+
+```{r demand-forecasts}
+fd <- list("airline" = mAir, "big ARIMA" = mBig, "tf auto" = mAuto, "ets auto" = eAuto,
+           "airline + outliers" = mOut, "tf auto + outliers" = mAutoOut,
+           "ets auto + outliers" = eOut)
+pyD    <- sapply(fd, function(m) m$py$demand)
+stdpyD <- sapply(fd, function(m) m$stdpy$demand)
+actualD <- elec$demand[-(1:n)]
+```
+
+`faccuracy()` computes the errors of the point forecasts (bias is forecast
+minus actual) and, from the forecast standard deviations, the coverage, mean
+width and mean interval score of the 95% intervals:
+
+```{r demand-accuracy, eval = has_tsx}
+accD <- faccuracy(elec$demand, pyD, stdpyD)$table
+rownames(accD) <- names(fd)
+round(accD[, c("bias", "mae", "rmse", "mase", "coverage", "range", "mis")], 3)
+```
+
+```{r demand-accuracy-plot, eval = has_tsx, fig.height = 5.5}
+plot(fplot(elec$demand[week2], pyD[, c("airline", "tf auto", "ets auto")], forecast = "all",
+           names = "demand"))
+```
+
+In the plot of `fplot()`, F1 to F3 are the airline model, the automatic
+`tf()` and the automatic `ets()`. The ARIMA models forecast the week with
+mean absolute errors of about
+`r round(100 * mean(abs(pyD[, "airline"] - actualD)) / mean(actualD), 1)`% of
+the demand and are close to each other: the airline model has the smallest
+RMSE, the big model the smallest MAE. Exponential Smoothing is behind. The
+intervals tell the ARIMA models apart: those of the airline and the big
+model, with three differences, widen fast with the horizon and are two to
+three times wider than those of the automatic model, whose stationary
+autoregressive term replaces the regular difference. Every hour of the week
+falls inside every interval, so the narrower intervals win the interval
+score.
+Correcting the outliers narrows the intervals further, since the break no
+longer inflates the estimated variance, but it does not help the point
+forecasts of this week: they get worse. On the point forecasts of this
+week, the simplest model by hand holds its own; the automatic one is close
+to it, with far more realistic intervals.
+
+## Prices
+
+Prices are modelled by the same airline model written by hand for demand,
+and by the automatic `tf()` and `ets()`, in levels as the log-level test
+said:
+
+```{r price-univariate}
+pAir  <- tf(price, model = air, boxcox = "loglevel", h = 168)
+pAir
+pAuto <- tf(price, seasonal_periods = c(24, 168), boxcox = "loglevel", h = 168)
+pAuto
+pEts  <- ets(price, seasonal_periods = c(24, 168), boxcox = "loglevel", h = 168)
+pEts
+```
+
+`tf()` identifies an ARIMA(1,1,1)(2,0,0)$_{24}$(0,1,1)$_{168}$ model, with a
+weekly difference and a daily autoregression, and `ets()` a damped trend
+with both seasonal components (`DA`).
+
+### Forecasting the last week
+
+```{r price-accuracy, eval = has_tsx}
+fp <- list("airline" = pAir, "tf auto" = pAuto, "ets auto" = pEts)
+pyP    <- sapply(fp, function(m) m$py$price)
+stdpyP <- sapply(fp, function(m) m$stdpy$price)
+accP <- faccuracy(elec$price, pyP, stdpyP)$table
+rownames(accP) <- names(fp)
+round(accP[, c("bias", "mae", "rmse", "mase", "coverage", "range", "mis")], 3)
+```
+
+```{r price-plot, eval = has_tsx, fig.height = 5.5}
+plot(fplot(elec$price[week2], pyP, forecast = "all", names = "price"))
+```
+
+In the plot, F1 is the airline model, F2 the automatic `tf()` and F3 the
+automatic `ets()`. The airline model, as good as any for demand, is the
+least accurate for prices: it forecasts the week too low, with the widest
+intervals. Exponential Smoothing gives the most accurate point forecasts;
+the automatic `tf()` forecasts the week too high. The intervals go the other
+way: those of the automatic `tf()` are three times narrower than those of
+`ets()`, still cover nearly every hour, and get the best interval score.

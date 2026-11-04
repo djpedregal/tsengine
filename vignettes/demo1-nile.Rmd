@@ -1,0 +1,217 @@
+---
+title: "The Nile with tf() and ets()"
+author: "Diego J. Pedregal"
+# date: "`r format(Sys.Date(), '%Y')`"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{The Nile with tf() and ets()}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>", fig.width = 7, fig.height = 4.2,
+                      out.width = "100%")
+has_tsx <- requireNamespace("tsexplorer", quietly = TRUE)
+```
+
+The annual flow of the Nile at Aswan, 1871--1970 (in $10^8$ m$^3$), is a short
+series with a long literature. This vignette models it with the two families
+of models in `tsengine`:
+
+* `tf()`: ARIMA and transfer-function models;
+* `ets()`: Exponential Smoothing.
+
+Four models are built on the whole sample, 1871--1970: an ARIMA model specified by hand, an Exponential Smoothing model identified automatically, and both kinds identified automatically while searching for outliers. They are compared in what they say about the river. At the end, the four are built again, quickly, without the last decade, and their forecasts of 1961--1970 are compared with what the river actually did. The exploratory and forecast-evaluation tools come from the package [`tsexplorer`](https://github.com/djpedregal/tsexplorer); the chunks that use it are skipped when it is not installed.
+
+```{r pkg, message = FALSE}
+library(tsengine)
+if (has_tsx) library(tsexplorer)
+```
+
+```{r sample}
+y <- nile_river                              # 1871-1970
+```
+
+## The data
+
+The series wanders around a level that seems to drop at the turn of the century and does not come back. The band plot draws it with its mean and two standard deviations; the first three decades sit almost entirely above the mean:
+
+```{r band, eval = has_tsx}
+plot(plotband(y, names = "Nile"))
+sumstats(y)$stats[, c("n", "mean", "sd", "min", "max", "skewness", "kurtosis")]
+```
+
+The autocorrelations decay slowly, the signature of either a unit root or a mean that is not constant:
+
+```{r ident, eval = has_tsx}
+plot(vident(y, names = "Nile"))
+```
+
+Unit-root tests do not settle which. The augmented Dickey-Fuller test (with a
+constant) rejects a unit root, while the KPSS test behind `ndiffs()` asks for
+one difference:
+
+```{r unit-roots, eval = has_tsx}
+adftest(y, lags = 1:3)$const[, c("lag", "rho", "t", "p_t")]
+ndiffs(as.numeric(y))
+```
+
+The CUSUM test points at the second explanation, a mean that changes: the
+cumulated sum of deviations leaves its 5% band and only drifts back two
+decades later.
+
+```{r cusum, eval = has_tsx}
+plot(vcusum(y, names = "Nile"))
+```
+
+A random walk, or a constant mean that shifts? Each model below gives its own
+answer.
+
+## 1. A model by hand
+
+The textbook model for the Nile is the *local level*: a random walk observed
+with noise. Its reduced form is an ARIMA(0,1,1), written for `tf()` as a model
+string, numerator over denominator in the backshift operator `B`:
+
+```{r by-hand}
+mHand <- tf(y, model = "(1+ma1*B)/(1-B)")
+mHand
+```
+
+The residuals look like white noise: the sample ACF and PACF, with the
+Ljung-Box and Monti tests corrected for one estimated parameter, and two
+Gaussianity tests show nothing to worry about.
+
+```{r by-hand-diag, eval = has_tsx}
+vHand <- vident(mHand$e, ncoef = 10, npar = 1, names = "residuals")
+plot(vHand)
+vHand
+gausstest(mHand$e)
+```
+
+## 2. Automatic Exponential Smoothing
+
+Without a model, `ets()` chooses the Exponential Smoothing type: for an annual series, `NN` (no trend), `AN` (additive trend) or `DN` (damped trend). By default it also chooses a Box-Cox transform.
+
+```{r ets-auto}
+mETS <- ets(y)
+mETS
+```
+
+Guerrero's method gives $\lambda =$ `r sprintf("%.3f", mETS$boxcox_lambda)`,
+practically no transformation at all. On that scale the choice is `NN`, simple
+exponential smoothing, which is the local level again: its reduced form is
+the same ARIMA(0,1,1), with smoothing constant $\alpha = 1 + \theta$. The
+two fits are practically one model; they differ only by the slight
+transformation:
+
+```{r ets-vs-hand}
+c(one_plus_ma1 = 1 + mHand$par, alpha = mETS$par)
+```
+
+<!-- (Their information criteria are not comparable: they are computed on different scales.) -->
+
+## 3. Automatic identification with outliers
+
+The `outlier` argument switches on the detection of additive outliers (AO),
+innovational outliers (IO), level shifts (LS) and transitory changes (TC); its
+first element is the critical value of their t tests, `3.2` throughout this
+vignette. Without a model, `tf()` then identifies the model and the outliers
+together: it alternates outlier detection and automatic identification, so that
+a shift does not distort the choice of the model. The outliers found are
+parameters of the final model, named after their type and observation:
+`LS29` is a level shift at observation 29, the year 1899.
+
+```{r tf-outliers}
+mTFo <- tf(y, outlier = 3.2)
+mTFo
+```
+
+The identified model is white noise around a constant mean, plus a level
+shift in 1899 and two transitory changes. No difference is needed any more:
+once the shift is in the model, the level is constant. (The table gives the
+estimates of the final model, with all the outliers in it: the transitory
+changes passed the 3.2 threshold when they were detected, but estimated
+jointly with the level shift their t statistics fall to about 2.)
+
+`ets()` with outliers reaches the same conclusion in its own terms:
+
+```{r ets-outliers}
+mETSo <- ets(y, outlier = 3.2)
+mETSo
+```
+
+It keeps the `NN` type and finds the same level shift, plus an additive
+outlier in 1913. Its smoothing
+constant falls to its lower bound, `r sprintf("%.4f", mETSo$par[1])`: the
+level stops being updated, which makes it constant. (The table's warning about
+a possible AR/MA cancellation says the same in ARIMA terms: with $\alpha$ near
+zero the moving average $1 - (1-\alpha)B$ nearly cancels the difference $1-B$.)
+
+So both models with outliers tell the same story: a constant mean that dropped
+once, plus noise. The random walk of the local level was the models' way of
+tracking a break they did not know about. The decomposition of the Exponential
+Smoothing fit, computed from the fit by `components()`, shows the level, now
+constant, plus the outlier effects, against the data:
+
+```{r ets-outliers-comp}
+comp <- components(mETSo)
+```
+
+```{r ets-outliers-plot, echo = FALSE}
+path <- comp[, "level"] + rowSums(comp[, grep("^input", colnames(comp)), drop = FALSE])
+if (!is.na(mETSo$boxcox_lambda)) path <- boxcox_inv(path, mETSo$boxcox_lambda)
+plot(y, xlab = "", ylab = "flow", col = "grey50", main = "Level plus outlier effects (ets)")
+lines(ts(path, start = 1871), col = "red", lwd = 2)
+```
+
+## Forecasting the last decade
+
+How well would these models have forecast the river? To find out, the
+last decade is kept out and the four models are built again on 1871--1960,
+with the same calls, identification included, so that nothing in the
+forecasts comes from the decade they forecast. `h = 10` asks for the
+forecasts of 1961--1970:
+
+```{r holdout}
+y0 <- window(nile_river, end = 1960)         # 1871-1960
+fits <- list("tf by hand"               = tf(y0, model = "(1+ma1*B)/(1-B)", h = 10),
+             "ets automatic"            = ets(y0, h = 10),
+             "tf automatic + outliers"  = tf(y0, outlier = 3.2, h = 10),
+             "ets automatic + outliers" = ets(y0, outlier = 3.2, h = 10))
+hpy    <- do.call(cbind, lapply(fits, `[[`, "py"))
+hstdpy <- do.call(cbind, lapply(fits, `[[`, "stdpy"))
+colnames(hpy) <- names(fits)
+```
+
+The shorter sample leads to the same models, with two differences on the
+Exponential Smoothing side: Guerrero's $\lambda$ is now
+`r sprintf("%.2f", fits[["ets automatic"]]$boxcox_lambda)`, and the search
+with outliers adds additive outliers in 1877 and 1888 and a transitory change
+in 1881 to the level shift and the 1913 outlier.
+
+`faccuracy()` computes the point-forecast errors (bias is forecast minus
+actual) and, from the forecast standard deviations, the coverage, mean width
+and mean interval score of the 95% intervals:
+
+```{r accuracy, eval = has_tsx}
+acc <- faccuracy(nile_river, hpy, hstdpy)$table
+rownames(acc) <- names(fits)
+round(acc[, c("bias", "mae", "rmse", "mase", "coverage", "range", "mis")], 2)
+```
+
+In the plot of `fplot()`, F1 to F4 are the four models in the order above:
+
+```{r fplot, eval = has_tsx, fig.height = 5.5}
+plot(fplot(nile_river, hpy, hstdpy, forecast = "all", names = "Nile"))
+```
+
+The 1960s ran above the mean since 1899, so the models with outliers forecast
+too low (negative bias), while the local level, which ends the training
+sample at a higher level, forecasts slightly too high. Their point accuracy is
+very close. The intervals tell them apart: those of the models with outliers
+are between a quarter and a third narrower, but one of the ten values falls
+outside them,
+which costs them in interval score; the wider intervals of the local level
+cover all ten and score better over this decade.
