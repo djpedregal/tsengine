@@ -14,7 +14,7 @@ namespace {
 Rcpp::List etsResultToList(const tf::ETSResult &r) {
   Rcpp::NumericMatrix comp = Rcpp::wrap(r.comp);
   if (r.comp.n_cols > 0 && r.compNames.size() == r.comp.n_cols) Rcpp::colnames(comp) = Rcpp::wrap(r.compNames);
-  return Rcpp::List::create(
+  Rcpp::List out = Rcpp::List::create(
       Rcpp::Named("e") = r.e,
       Rcpp::Named("py") = r.py,
       Rcpp::Named("stdpy") = r.stdpy,
@@ -33,6 +33,18 @@ Rcpp::List etsResultToList(const tf::ETSResult &r) {
       Rcpp::Named("convergence") = r.convergence,
       Rcpp::Named("atBound") = r.atBound,
       Rcpp::Named("table") = r.table);
+  out.push_back(Rcpp::IntegerVector::create(Rcpp::Named("p") = r.armaP, Rcpp::Named("q") = r.armaQ), "arma");
+  if (r.armaIdentified) {
+    out.push_back(Rcpp::List::create(
+                      Rcpp::Named("maxOrder") = r.armaMaxOrder,
+                      Rcpp::Named("hrOrders") = Rcpp::IntegerVector::create(Rcpp::Named("p") = r.armaHrP,
+                                                                           Rcpp::Named("q") = r.armaHrQ),
+                      Rcpp::Named("scoreWhiteNoise") = r.armaScoreWhite,
+                      Rcpp::Named("scoreArma") = r.armaScoreArma,
+                      Rcpp::Named("kept") = r.armaP + r.armaQ > 0),
+                  "armaIdentification");
+  }
+  return out;
 }
 
 tf::ETSBounds parseETSBounds(const std::string &b) {
@@ -58,7 +70,12 @@ Rcpp::List tsengine_modelETS_cpp(Rcpp::NumericVector y,
                                  int infoCriterionRefN,
                                  std::string bounds,
                                  std::vector<int> seasonalPeriods,
-                                 bool components) {
+                                 bool components,
+                                 int armaP,
+                                 int armaQ,
+                                 bool armaAuto,
+                                 int armaMaxOrder,
+                                 std::string armaCriterion) {
   tf::ModelETSOptions opts;
   if (u.isNotNull()) opts.u = Rcpp::as<arma::mat>(u);
   opts.model = model;
@@ -78,6 +95,11 @@ Rcpp::List tsengine_modelETS_cpp(Rcpp::NumericVector y,
   opts.infoCriterionRefN = infoCriterionRefN;
   opts.bounds = parseETSBounds(bounds);
   opts.components = components;
+  opts.armaP = armaP;
+  opts.armaQ = armaQ;
+  opts.armaAuto = armaAuto;
+  opts.armaMaxOrder = armaMaxOrder;
+  opts.armaCriterion = tsengine::parseInfoCriterion(armaCriterion);
 
   tf::ETSResult r = tf::modelETS(Rcpp::as<arma::vec>(y), opts);
   return etsResultToList(r);
@@ -85,17 +107,19 @@ Rcpp::List tsengine_modelETS_cpp(Rcpp::NumericVector y,
 
 // The decomposition of a fitted ES model, from its pieces (tf::etsDecompose):
 // y on the model scale, the type code and periods it was fitted with, its
-// natural-scale par and its tfout.
+// natural-scale par, its tfout and its ARMA orders.
 // [[Rcpp::export]]
 Rcpp::NumericMatrix tsengine_etsComponents_cpp(Rcpp::NumericVector y,
                                                std::string code,
                                                std::vector<int> seasonalPeriods,
                                                Rcpp::NumericVector par,
-                                               Rcpp::NumericMatrix tfout) {
+                                               Rcpp::NumericMatrix tfout,
+                                               int armaP,
+                                               int armaQ) {
   arma::mat comp;
   std::vector<std::string> names;
   tf::etsDecompose(Rcpp::as<arma::vec>(y), code, seasonalPeriods, Rcpp::as<arma::vec>(par),
-                   Rcpp::as<arma::mat>(tfout), comp, names);
+                   Rcpp::as<arma::mat>(tfout), comp, names, armaP, armaQ);
   Rcpp::NumericMatrix out = Rcpp::wrap(comp);
   Rcpp::colnames(out) = Rcpp::wrap(names);
   return out;
@@ -115,7 +139,11 @@ Rcpp::List tsengine_modelETSauto_cpp(Rcpp::NumericVector y,
                                      Rcpp::Nullable<Rcpp::NumericMatrix> u,
                                      std::vector<std::string> inputModels,
                                      std::string bounds,
-                                     bool components) {
+                                     bool components,
+                                     int armaP,
+                                     int armaQ,
+                                     bool armaAuto,
+                                     int armaMaxOrder) {
   tf::AutoETSOptions opts;
   if (u.isNotNull()) opts.u = Rcpp::as<arma::mat>(u);
   opts.inputModels = inputModels;
@@ -130,6 +158,10 @@ Rcpp::List tsengine_modelETSauto_cpp(Rcpp::NumericVector y,
   opts.h = h;
   opts.bounds = parseETSBounds(bounds);
   opts.components = components;
+  opts.armaP = armaP;
+  opts.armaQ = armaQ;
+  opts.armaAuto = armaAuto;
+  opts.armaMaxOrder = armaMaxOrder;
 
   tf::AutoETSResult res = tf::modelETSauto(Rcpp::as<arma::vec>(y), opts);
 

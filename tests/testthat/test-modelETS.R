@@ -46,7 +46,10 @@ test_that("model_ets keeps finite level/forecasts across an interior gap", {
 # least squares on columns built from unit impulses (minimizing the sum of
 # squares of every error, observed or not). Returns level + seasonals and
 # the irregular, which do not depend on the identification convention.
-ref_decomposition <- function(y, alpha, beta, damp, gammas, periods, trend) {
+# With ARMA errors (ar, ma) the states move with d_t = y_t - pred and the
+# least squares are on the innovations e_t = d_t - sum(ar*d_{t-j}) -
+# sum(ma*e_{t-j}); at a missing observation e_t is the unknown.
+ref_decomposition <- function(y, alpha, beta, damp, gammas, periods, trend, ar = numeric(0), ma = numeric(0)) {
   n <- length(y)
   obs <- !is.na(y)
   phi <- if (trend) damp else 0
@@ -58,20 +61,26 @@ ref_decomposition <- function(y, alpha, beta, damp, gammas, periods, trend) {
     off <- 1 + trend + c(0, cumsum(periods))[seq_len(K)]
     s <- lapply(seq_len(K), function(i) x0[off[i] + seq_len(periods[i])])
     e <- numeric(n); tot <- numeric(n)
+    dh <- numeric(length(ar)); ah <- numeric(length(ma))
     j <- 0
     for (t in seq_len(n)) {
       k <- (t - 1) %% periods + 1
       pred <- l + phi * b + sum(vapply(seq_len(K), function(i) s[[i]][k[i]], 0))
+      mem <- sum(ar * dh) + sum(ma * ah)
       if (obs[t]) {
-        et <- (if (data) y[t] else 0) - pred
+        dt <- (if (data) y[t] else 0) - pred
+        et <- dt - mem
         e[t] <- et
       } else {
         j <- j + 1
         et <- emiss[j]
+        dt <- et + mem
       }
-      l <- l + phi * b + alpha * et
-      if (trend) b <- phi * b + beta * et
-      for (i in seq_len(K)) s[[i]][k[i]] <- s[[i]][k[i]] + gammas[i] * et
+      l <- l + phi * b + alpha * dt
+      if (trend) b <- phi * b + beta * dt
+      for (i in seq_len(K)) s[[i]][k[i]] <- s[[i]][k[i]] + gammas[i] * dt
+      if (length(ar)) dh <- c(dt, dh)[seq_along(ar)]
+      if (length(ma)) ah <- c(et, ah)[seq_along(ma)]
       tot[t] <- l + sum(vapply(seq_len(K), function(i) s[[i]][k[i]], 0))
     }
     list(e = e[obs], tot = tot)
@@ -124,6 +133,52 @@ test_that("the decomposition is the least-squares one over the seed and the miss
   ref <- ref_decomposition(z, par[1], par[2], par[3], par[4:5], c(4L, 10L), TRUE)
   expect_equal(unname(rowSums(f$comp[, 1:3])), ref$total, tolerance = 1e-6)
   expect_equal(unname(f$comp[, "irregular"]), ref$irregular, tolerance = 1e-6)
+})
+
+test_that("with ARMA errors the decomposition is the least squares on the innovations", {
+  y <- log(as.numeric(AirPassengers))
+  yg <- y
+  yg[c(1:2, 30, 60:64, 101, 140, 144)] <- NA
+  # par: ES parameters, then ma1..maq, then ar1..arp
+  cases <- list(
+    list(code = "NN", es = 0.7, trend = FALSE, periods = integer(0), ar = 0.5, ma = numeric(0)),
+    list(code = "AN", es = c(0.5, 0.05), trend = TRUE, periods = integer(0), ar = numeric(0), ma = c(0.4, -0.2)),
+    list(code = "NA12", es = c(0.4, 0.3), trend = FALSE, periods = 12L, ar = c(0.5, 0.2), ma = 0.3),
+    list(code = "AA12", es = c(0.36, -0.005, 0.5), trend = TRUE, periods = 12L, ar = 0.45, ma = numeric(0)),
+    list(code = "DA12", es = c(0.36, 0.02, 0.9, 0.5), trend = TRUE, periods = 12L, ar = c(0.6, -0.1), ma = c(-0.3, 0.1))
+  )
+  for (cs in cases) {
+    for (yy in list(y, yg)) {
+      f <- model_ets(yy, model = cs$code, method = "NONE", par0 = c(cs$es, cs$ma, cs$ar), bounds = "none",
+                     arma = c(length(cs$ar), length(cs$ma)))
+      damp <- if (substr(cs$code, 1, 1) == "D") cs$es[3] else 1
+      gam <- if (length(cs$periods)) cs$es[length(cs$es)] else numeric(0)
+      ref <- ref_decomposition(yy, cs$es[1], if (cs$trend) cs$es[2] else 0, damp, gam, cs$periods, cs$trend,
+                               ar = cs$ar, ma = cs$ma)
+      tot <- f$comp[, "level"] + f$comp[, "seasonal"]
+      expect_equal(tot, ref$total, tolerance = 1e-6, info = cs$code)
+      expect_equal(unname(f$comp[, "irregular"]), ref$irregular, tolerance = 1e-6, info = cs$code)
+      expect_equal(which(is.na(f$comp[, "irregular"])), which(is.na(yy)))
+    }
+  }
+
+  # several periods, many missing values (the conjugate-gradient path)
+  set.seed(5)
+  n <- 300
+  z <- 10 + sin(2 * pi * (1:n) / 4) + cos(2 * pi * (1:n) / 10) + cumsum(rnorm(n, sd = 0.1)) + rnorm(n, sd = 0.3)
+  z[sample(n, 90)] <- NA
+  z[1:3] <- NA
+  par <- c(0.3, 0.02, 0.9, 0.1, 0.15)
+  f <- model_ets(z, model = "DA", seasonal_periods = c(4, 10), method = "NONE", par0 = c(par, 0.3, 0.5, -0.2),
+                 bounds = "none", arma = c(2, 1))
+  ref <- ref_decomposition(z, par[1], par[2], par[3], par[4:5], c(4L, 10L), TRUE, ar = c(0.5, -0.2), ma = 0.3)
+  expect_equal(unname(rowSums(f$comp[, 1:3])), ref$total, tolerance = 1e-6)
+  expect_equal(unname(f$comp[, "irregular"]), ref$irregular, tolerance = 1e-6)
+
+  # ARMA(0,0) is the white-noise decomposition, bitwise
+  g0 <- model_ets(yg, model = "AA12", method = "NONE", par0 = c(0.36, -0.005, 0.5), bounds = "none")
+  g1 <- model_ets(yg, model = "AA12", method = "NONE", par0 = c(0.36, -0.005, 0.5), bounds = "none", arma = c(0, 0))
+  expect_identical(g0$comp, g1$comp)
 })
 
 test_that("the decomposition gives one seasonal column per period", {

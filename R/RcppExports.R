@@ -53,15 +53,15 @@ tsengine_emlGradient_cpp <- function(y, u, model, par) {
     .Call(`_tsengine_tsengine_emlGradient_cpp`, y, u, model, par)
 }
 
-tsengine_modelETS_cpp <- function(y, u, model, nofs_empty, nofs_is_count, nofs_count, nofs_future, method, outlier, par0, optimizer, infoCriterionRefN, bounds, seasonalPeriods, components) {
-    .Call(`_tsengine_tsengine_modelETS_cpp`, y, u, model, nofs_empty, nofs_is_count, nofs_count, nofs_future, method, outlier, par0, optimizer, infoCriterionRefN, bounds, seasonalPeriods, components)
+tsengine_modelETS_cpp <- function(y, u, model, nofs_empty, nofs_is_count, nofs_count, nofs_future, method, outlier, par0, optimizer, infoCriterionRefN, bounds, seasonalPeriods, components, armaP, armaQ, armaAuto, armaMaxOrder, armaCriterion) {
+    .Call(`_tsengine_tsengine_modelETS_cpp`, y, u, model, nofs_empty, nofs_is_count, nofs_count, nofs_future, method, outlier, par0, optimizer, infoCriterionRefN, bounds, seasonalPeriods, components, armaP, armaQ, armaAuto, armaMaxOrder, armaCriterion)
 }
 
-tsengine_etsComponents_cpp <- function(y, code, seasonalPeriods, par, tfout) {
-    .Call(`_tsengine_tsengine_etsComponents_cpp`, y, code, seasonalPeriods, par, tfout)
+tsengine_etsComponents_cpp <- function(y, code, seasonalPeriods, par, tfout, armaP, armaQ) {
+    .Call(`_tsengine_tsengine_etsComponents_cpp`, y, code, seasonalPeriods, par, tfout, armaP, armaQ)
 }
 
-tsengine_modelETSauto_cpp <- function(y, seasonalPeriods, method, optimizer, infoCriterion, boxcox, boxcoxLambda, boxcoxSearchLower, boxcoxSearchUpper, h, u, inputModels, bounds, components) {
-    .Call(`_tsengine_tsengine_modelETSauto_cpp`, y, seasonalPeriods, method, optimizer, infoCriterion, boxcox, boxcoxLambda, boxcoxSearchLower, boxcoxSearchUpper, h, u, inputModels, bounds, components)
+tsengine_modelETSauto_cpp <- function(y, seasonalPeriods, method, optimizer, infoCriterion, boxcox, boxcoxLambda, boxcoxSearchLower, boxcoxSearchUpper, h, u, inputModels, bounds, components, armaP, armaQ, armaAuto, armaMaxOrder) {
+    .Call(`_tsengine_tsengine_modelETSauto_cpp`, y, seasonalPeriods, method, optimizer, infoCriterion, boxcox, boxcoxLambda, boxcoxSearchLower, boxcoxSearchUpper, h, u, inputModels, bounds, components, armaP, armaQ, armaAuto, armaMaxOrder)
 }
 

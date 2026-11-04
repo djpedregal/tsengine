@@ -118,4 +118,24 @@ HRResult hannanRissanen(const vec &w, const mat &u, const std::vector<HRInput> &
                          const std::vector<int> &seasonalPeriods, bool includeMean,
                          int longArOrder = 0, bool biasCorrect = true);
 
+// Every ARMA(p,q) with 0 <= p <= maxP, 0 <= q <= maxQ (no mean, seasonal
+// terms or inputs) by hannanRissanen()'s regression step, for screening
+// orders cheaply: one long-AR innovations proxy for all of them (order
+// longArOrder, <= 0 hrDefaultLongArOrder(n, maxP, maxQ)), one common sample
+// (t >= max(maxP, maxQ), so the criteria of all candidates share their n),
+// and the cross products of [w, w lags, innovation lags] formed once, each
+// candidate solving its own sub-system (residuals then computed exactly).
+// No bias correction: the residual variance is the regression's either way
+// (see hannanRissanen()); refit the chosen orders with hannanRissanen() for
+// corrected coefficients. sigma2(p, q) is NaN where the regression failed.
+struct HRGridResult {
+  bool ok = false;
+  mat sigma2;                       // (maxP+1) x (maxQ+1), RSS / nobsUsed
+  std::vector<std::vector<vec>> ar; // ar[p][q], this codebase's sign convention
+  std::vector<std::vector<vec>> ma; // ma[p][q]
+  int nobsUsed = 0;
+  int longArOrder = 0;
+};
+HRGridResult hannanRissanenGrid(const vec &w, int maxP, int maxQ, int longArOrder = 0);
+
 } // namespace tf

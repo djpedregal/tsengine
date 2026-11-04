@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <functional>
+#include <memory>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -195,6 +196,13 @@ struct CoefFnD {
   CoefDerivFn d;
 };
 
+// The parser's closures hold their operands through shared pointers: held
+// by value, every node's f and d would each copy both closures of every
+// operand, doubling the size per level (a sum of n terms held 2^n copies of
+// its leaves, so long expressions exhausted the memory).
+using CoefPtr = std::shared_ptr<const CoefFnD>;
+CoefPtr shareCoef(CoefFnD v) { return std::make_shared<const CoefFnD>(std::move(v)); }
+
 // Functions available inside a coefficient expression. One argument:
 // logistic(v) = 1/(1+exp(-v)) maps the real line onto (0,1), the usual
 // building block for a range constraint (a+(b-a)*logistic(v) lies in
@@ -299,11 +307,11 @@ class CoefExprParser {
     while (peek() == '+' || peek() == '-') {
       bool neg = (peek() == '-');
       pos_++;
-      auto rhs = parseTermExpr();
-      auto lhs = acc;
+      CoefPtr rhs = shareCoef(parseTermExpr());
+      CoefPtr lhs = shareCoef(acc);
       double sg = neg ? -1.0 : 1.0;
-      acc = {[lhs, rhs, sg](const vec &x) { return lhs.f(x) + sg * rhs.f(x); },
-             [lhs, rhs, sg](const vec &x, int k) { return lhs.d(x, k) + sg * rhs.d(x, k); }};
+      acc = {[lhs, rhs, sg](const vec &x) { return lhs->f(x) + sg * rhs->f(x); },
+             [lhs, rhs, sg](const vec &x, int k) { return lhs->d(x, k) + sg * rhs->d(x, k); }};
     }
     return acc;
   }
@@ -313,17 +321,17 @@ class CoefExprParser {
     while (peek() == '*' || peek() == '/') {
       bool div = (peek() == '/');
       pos_++;
-      auto rhs = parseUnary();
-      auto lhs = acc;
+      CoefPtr rhs = shareCoef(parseUnary());
+      CoefPtr lhs = shareCoef(acc);
       if (div)
-        acc = {[lhs, rhs](const vec &x) { return lhs.f(x) / rhs.f(x); },
+        acc = {[lhs, rhs](const vec &x) { return lhs->f(x) / rhs->f(x); },
                [lhs, rhs](const vec &x, int k) {
-                 double r = rhs.f(x);
-                 return (lhs.d(x, k) * r - lhs.f(x) * rhs.d(x, k)) / (r * r);
+                 double r = rhs->f(x);
+                 return (lhs->d(x, k) * r - lhs->f(x) * rhs->d(x, k)) / (r * r);
                }};
       else
-        acc = {[lhs, rhs](const vec &x) { return lhs.f(x) * rhs.f(x); },
-               [lhs, rhs](const vec &x, int k) { return lhs.d(x, k) * rhs.f(x) + lhs.f(x) * rhs.d(x, k); }};
+        acc = {[lhs, rhs](const vec &x) { return lhs->f(x) * rhs->f(x); },
+               [lhs, rhs](const vec &x, int k) { return lhs->d(x, k) * rhs->f(x) + lhs->f(x) * rhs->d(x, k); }};
     }
     return acc;
   }
@@ -332,24 +340,26 @@ class CoefExprParser {
     if (peek() == '-' || peek() == '+') {
       bool neg = (peek() == '-');
       pos_++;
-      auto f = parseUnary();
-      if (!neg) return f;
-      return {[f](const vec &x) { return -f.f(x); }, [f](const vec &x, int k) { return -f.d(x, k); }};
+      CoefFnD g = parseUnary();
+      if (!neg) return g;
+      CoefPtr f = shareCoef(std::move(g));
+      return {[f](const vec &x) { return -f->f(x); }, [f](const vec &x, int k) { return -f->d(x, k); }};
     }
     return parsePower();
   }
 
   CoefFnD parsePower() {
-    auto base = parsePrimary();
-    if (peek() != '^') return base;
+    CoefFnD b0 = parsePrimary();
+    if (peek() != '^') return b0;
     pos_++;
-    auto ex = parseUnary();
+    CoefPtr base = shareCoef(std::move(b0));
+    CoefPtr ex = shareCoef(parseUnary());
     // d(b^e) = e*b^(e-1)*db + b^e*log(b)*de, each part only when its
     // derivative is non-zero (a constant exponent of a negative base stays
     // finite).
-    return {[base, ex](const vec &x) { return std::pow(base.f(x), ex.f(x)); },
+    return {[base, ex](const vec &x) { return std::pow(base->f(x), ex->f(x)); },
             [base, ex](const vec &x, int k) {
-              double b = base.f(x), e = ex.f(x), db = base.d(x, k), de = ex.d(x, k), g = 0.0;
+              double b = base->f(x), e = ex->f(x), db = base->d(x, k), de = ex->d(x, k), g = 0.0;
               if (db != 0.0) g += e * std::pow(b, e - 1.0) * db;
               if (de != 0.0) g += std::pow(b, e) * std::log(b) * de;
               return g;
@@ -430,18 +440,18 @@ class CoefExprParser {
     if (arity == 1) {
       auto f = u->second;
       auto fp = unaryCoefDerivatives().at(name);
-      auto a = args[0];
-      return {[f, a](const vec &x) { return f(a.f(x)); },
-              [fp, a](const vec &x, int k) { return fp(a.f(x)) * a.d(x, k); }};
+      CoefPtr a = shareCoef(args[0]);
+      return {[f, a](const vec &x) { return f(a->f(x)); },
+              [fp, a](const vec &x, int k) { return fp(a->f(x)) * a->d(x, k); }};
     }
     auto f = b->second;
-    auto a0 = args[0], a1 = args[1];
+    CoefPtr a0 = shareCoef(args[0]), a1 = shareCoef(args[1]);
     bool isMin = (name == "min");
     // min/max: the derivative of the argument that is selected
-    return {[f, a0, a1](const vec &x) { return f(a0.f(x), a1.f(x)); },
+    return {[f, a0, a1](const vec &x) { return f(a0->f(x), a1->f(x)); },
             [a0, a1, isMin](const vec &x, int k) {
-              bool first = isMin ? (a0.f(x) <= a1.f(x)) : (a0.f(x) >= a1.f(x));
-              return first ? a0.d(x, k) : a1.d(x, k);
+              bool first = isMin ? (a0->f(x) <= a1->f(x)) : (a0->f(x) >= a1->f(x));
+              return first ? a0->d(x, k) : a1->d(x, k);
             }};
   }
 };
@@ -464,8 +474,9 @@ Term parseCompoundCoefTerm(double sign, const std::string &coefPart, int power,
     return t;
   }
   t.isParam = true;
-  t.exprFn = [sign, inner](const vec &x) { return sign * inner.f(x); };
-  t.dexprFn = [sign, inner](const vec &x, int k) { return sign * inner.d(x, k); };
+  CoefPtr in = shareCoef(std::move(inner));
+  t.exprFn = [sign, in](const vec &x) { return sign * in->f(x); };
+  t.dexprFn = [sign, in](const vec &x, int k) { return sign * in->d(x, k); };
   return t;
 }
 

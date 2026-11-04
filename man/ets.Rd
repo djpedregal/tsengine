@@ -20,6 +20,8 @@ ets(
   boxcox_search_upper = 2,
   info_criterion = c("AICc", "AIC", "SBC", "HQC"),
   bounds = c("usual", "none"),
+  arma = NULL,
+  arma_max = NULL,
   level = c(80, 95),
   biasadj = FALSE,
   fast = TRUE
@@ -86,8 +88,10 @@ maximum likelihood.}
 computes the threshold from the sample size).}
 
 \item{par0}{Optional initial values for the parameters (\code{level},
-then \code{slope}/\code{seasonal}/\code{damp} as applicable, then the
-input parameters). \code{NULL} (the default) uses a per-type starting
+then \code{slope}/\code{damp}/\code{seasonal} as applicable, then
+\code{ma1}, ..., \code{ar1}, ... with \code{arma}, then the input
+parameters). ARMA values outside the stationary/invertible region are
+moved just inside it. \code{NULL} (the default) uses a per-type starting
 point, needed because the reduced-form likelihood has more than one
 local optimum. Requires an explicit \code{model}.}
 
@@ -124,8 +128,9 @@ table, the information criteria) stays on the transformed scale.}
 \item{boxcox_search_lower, boxcox_search_upper}{Search interval for
 \code{boxcox = "auto"}. Defaults \code{-1}/\code{2}.}
 
-\item{info_criterion}{Criterion for the automatic selection:
-\code{"AICc"} (the default), \code{"AIC"}, \code{"SBC"} or \code{"HQC"}.}
+\item{info_criterion}{Criterion for the automatic selection of the type
+and of the ARMA orders (\code{arma = "auto"}): \code{"AICc"} (the
+default), \code{"AIC"}, \code{"SBC"} or \code{"HQC"}.}
 
 \item{bounds}{Parameter restrictions. \code{"usual"} (the default): the
 usual region \eqn{0 < level < 1}, \eqn{0 < slope < level},
@@ -143,6 +148,16 @@ criteria. Applies to the automatic selection too. \code{"none"}: the
 reduced form is estimated unrestricted (the fit can then be
 non-invertible, e.g. a negative \code{slope}). With several seasonal
 periods see the section \emph{Several seasonal periods}.}
+
+\item{arma}{ARMA errors: \code{NULL} (the default) or \code{c(0, 0)} for
+white-noise errors, \code{c(p, q)} for ARMA(p, q) errors, \code{"auto"}
+to identify the orders; always stationary and invertible (see the
+section \emph{ARMA errors}).}
+
+\item{arma_max}{With \code{arma = "auto"}, the largest p and q tried.
+\code{NULL} (the default): \eqn{\min(\max(2, s - 4), 6)}, \eqn{s} the
+smallest seasonal period, or 5 without seasonality. A value given here
+is used as it is (also above 6).}
 
 \item{fast}{Fast mode (the default): only the model and its forecasts,
 without the decomposition (\code{comp} is \code{NULL}); \code{FALSE}
@@ -174,6 +189,15 @@ An object of class \code{"tsengine_ets"}, a list with components:
       each, on the scale of the model.}
     \item{es_type, seasonal_periods}{The ES type code fitted and its
       seasonal periods (none for a non-seasonal type).}
+    \item{arma}{The ARMA orders of the errors, \code{c(p = , q = )}
+      (\code{0, 0} for white noise).}
+    \item{arma_identification}{Only with \code{arma = "auto"}: a list with
+      \code{max_order} (the largest p and q tried), \code{hr_orders} (the
+      Hannan-Rissanen choice), \code{score_white_noise} and
+      \code{score_arma} (\code{info_criterion} of the white-noise and the
+      joint ARMA fit on a common sample size, \code{NaN} when the choice
+      was white noise) and \code{kept} (whether the ARMA errors were
+      kept).}
     \item{par, covpar}{Parameters and their covariance matrix.}
     \item{y}{The observed series, as a numeric vector on its original
       scale (missing values kept).}
@@ -184,8 +208,9 @@ An object of class \code{"tsengine_ets"}, a list with components:
       over.}
     \item{convergence_flag, convergence}{Optimizer stop code and its text
       label.}
-    \item{at_bound}{With \code{bounds = "usual"}, the names of the
-      parameters held on a bound (\code{character(0)} if none).}
+    \item{at_bound}{The names of the parameters held on a bound
+      (\code{character(0)} if none): with \code{bounds = "usual"}, and with
+      \code{arma} (see the section \emph{ARMA errors}).}
     \item{table}{Human-readable estimation report.}
     \item{boxcox_lambda}{Box-Cox lambda applied to \code{y}, \code{NA} if
       none.}
@@ -263,6 +288,54 @@ use all of \eqn{1 - level} (the later ones are then 0). Either way the
 parameter is listed in \code{at_bound}.
 }
 
+\section{ARMA errors}{
+
+With \code{arma = c(p, q)} the errors of the ES model are an ARMA(p, q)
+process instead of white noise: the innovations that update the level,
+slope and seasonal components are
+\eqn{d_t}, with \eqn{(1 - ar_1 B - \dots - ar_p B^p) d_t = (1 + ma_1 B +
+\dots + ma_q B^q) e_t} and \eqn{e_t} white noise (as in the BATS/TBATS
+models of De Livera, Hyndman & Snyder, 2011). The reduced form is the ES
+one times the ARMA factors, and the forecasts and their intervals include
+the ARMA part. The ARMA part is always stationary and invertible: the
+optimizer works on the partial autocorrelations of each polynomial, which
+cover exactly the polynomials with every root outside the unit circle
+when they lie in \eqn{(-1, 1)}; each is kept in \eqn{[-0.997, 0.997]}
+(0.997 being the threshold of the unit-root checks of \code{\link{tf}}).
+One that ends on its bound -- typically an AR polynomial pushing towards
+a unit root, a sign that the series needs another difference -- is held
+there and the rest re-estimated, as with \code{bounds = "usual"}; the
+coefficient of the same index (e.g. \code{ar1}) is then listed in
+\code{at_bound}, without a standard error. The estimates
+(\code{ma1}, ..., \code{ar1}, ..., after the ES parameters), their
+covariance (delta method) and the table are on the natural coefficients,
+with the same sign convention as \code{\link{tf}}. With given orders and
+automatic type selection every candidate type gets the same ARMA errors.
+The decomposition works with ARMA errors too (see \emph{Decomposition}).
+
+With \code{arma = "auto"} the orders are identified. The ES model is
+first fitted with white-noise errors (by conditional ML); then every
+ARMA(p, q) with \eqn{p, q \le} \code{arma_max} is fitted to its residuals
+by the Hannan-Rissanen method (linear regressions on lagged residuals and
+on the innovations of a long autoregression, all on a common sample),
+estimates outside the stationary/invertible region are discarded, and the
+best by \code{info_criterion} is chosen. By default \code{arma_max} is
+\eqn{\min(\max(2, s - 4), 6)}, \eqn{s} the smallest seasonal period (2 for
+quarterly data, 6 for monthly and hourly data), and 5 without seasonality:
+the margin keeps the ARMA lags away from the seasonal ones, which the ES
+model already carries, and the cap keeps long periods from very large
+grids and very high orders. Hannan-Rissanen makes the whole grid cheap (a
+few milliseconds). If the chosen orders are not white noise, the ES model
+with those ARMA errors is fitted jointly (conditional ML, starting from the
+white-noise ES estimates and the Hannan-Rissanen coefficients) and kept
+only if it beats the white-noise fit by \code{info_criterion} on a common
+sample size; the kept model is then estimated by \code{method}, with the
+outlier detection if requested. With automatic type selection the types
+are compared with white-noise errors and the ARMA orders identified for
+the selected type. The outcome is in \code{arma} and
+\code{arma_identification}, and in a line of the table.
+}
+
 \section{Decomposition}{
 
 The components (\code{comp}) do not come from the full state space, whose
@@ -273,6 +346,13 @@ and the errors at missing observations, are estimated by least squares,
 so the components are the smoothed ones; the cost grows linearly with the
 length of the series, also with many missing values. With several
 periods there is one seasonal column per period.
+
+With ARMA errors (\code{arma}) the components move with the ARMA error
+\eqn{d_t} (the one-step error of the ES recursions), and the least squares
+are on its white-noise innovations \eqn{e_t}: at a missing observation the
+unknown is \eqn{e_t}, and \eqn{d_t} follows from it and the ARMA memory.
+The irregular is then the ARMA error left after the update of the
+components, so it is autocorrelated by construction.
 
 The initial state is not fully identified: a constant can move from the
 level to any seasonal component and, for two periods with a common
@@ -307,6 +387,15 @@ fit4$par
 # Automatic type selection with two seasonal periods
 fit5 <- ets(log(z), seasonal_periods = c(24, 168), h = 24)
 fit5$auto$best_code
+
+# ARMA(1,1) errors, stationary and invertible
+fit6 <- ets(y, model = "AA12", arma = c(1, 1))
+fit6
+
+# ARMA orders identified (up to 6), with the type selected too
+fit7 <- ets(y, arma = "auto")
+fit7$arma
+fit7$arma_identification
 }
 
 }

@@ -20,6 +20,7 @@ A matrix with one row per observation and columns \code{level},
   periods, smallest period first), \code{irregular}, and one column per
   input and outlier (\code{input1}, ...). With a Box-Cox transform, on the
   transformed scale. The irregular is \code{NA} at missing observations.
+  With ARMA errors, the irregular is the ARMA error (see \code{\link{ets}}).
 }
 \description{
 The decomposition of a model fitted by \code{\link{ets}} into level,

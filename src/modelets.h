@@ -88,6 +88,43 @@ struct ModelETSOptions {
   // false: ModelTFOptions::covariance off (covpar NaN, no observed
   // Hessian). modelETSauto() uses it for its candidates.
   bool covariance = true;
+  // ARMA(armaP, armaQ) errors: the innovations that drive the states become
+  // d_t, (1-ar1*B-...-arp*B^p) d_t = (1+ma1*B+...+maq*B^q) e_t, so the
+  // reduced form gets the MA factor in its numerator and the AR factor in
+  // its denominator. Both are stationary/invertible by construction: the
+  // optimizer works on their partial autocorrelations, each in
+  // [-0.997, 0.997] (see withArmaErrors() in modelets.cpp); one that ends on
+  // its bound is held there and the coefficient of the same index is listed
+  // in ETSResult::atBound. par, covpar (delta method) and the
+  // table are on the natural coefficients, after the ES parameters:
+  // level[, slope][, damp], seasonal..., ma1..maq, ar1..arp, then the
+  // inputs. They start at 0 (white noise); par0, if given, holds them on the
+  // natural scale (moved just inside the region if outside it). 0, 0
+  // (default): white-noise errors, as before. The decomposition then runs
+  // the recursions with d_t and estimates the seed and missing values on
+  // the innovations (see innovationsDecompose() in modelets.cpp).
+  int armaP = 0, armaQ = 0;
+  // Automatic identification of the ARMA orders (armaP/armaQ are then
+  // ignored; par0 not allowed): the ES model is fitted with white-noise
+  // errors (CML), every ARMA(p,q) with p, q <= armaMaxOrder is fitted to
+  // its residuals by Hannan-Rissanen (hannanrissanen.h; estimates outside
+  // the stationary/invertible region discarded) and the best by
+  // armaCriterion chosen; if it isn't white noise, the ES model with those
+  // ARMA errors is fitted jointly (CML, seeded with the white-noise ES
+  // estimates and the Hannan-Rissanen coefficients) and kept only when it
+  // beats the white-noise fit on armaCriterion over a common sample size
+  // (both re-evaluated at their estimates, as modelETSauto's candidates).
+  // The kept model is then fitted by `method` (with outliers etc., seeded
+  // from that joint fit). The outcome is in ETSResult::arma*.
+  bool armaAuto = false;
+  // Largest p and q tried by armaAuto. < 0 (default):
+  // min(max(2, s - 4), 6), s the smallest seasonal period (seasonalPeriods,
+  // else the type code's period for a seasonal type), 5 without seasonality.
+  // The margin keeps the ARMA lags away from the seasonal ones the ES model
+  // already carries; the cap of 6 keeps long periods (52, 168, 365) from
+  // grids of thousands of models and joint fits of very high orders.
+  int armaMaxOrder = -1;
+  InformationCriterion armaCriterion = InformationCriterion::AICc; // armaAuto's criterion
 };
 
 struct ETSResult {
@@ -101,7 +138,7 @@ struct ETSResult {
   mat comp;                // empty when ModelETSOptions::components is false
   std::vector<std::string> compNames;
   mat tfout;               // modelTF's own: the contribution of each input (outlier terms included), on y's scale
-  vec par;                 // == modelTF's own par (level/slope/seasonal/damp, named, in that first-appearance order)
+  vec par;                 // level/slope/damp/seasonal (first-appearance order), then ma/ar (armaQ/armaP), then the inputs
   mat covpar;
   vec y0;
   std::string table;       // modelTF's own report table, retitled "Exponential Smoothing Estimation Results"
@@ -112,7 +149,16 @@ struct ETSResult {
   double infoN = 0;
   int convergenceFlag = 0;
   std::string convergence;
-  std::vector<std::string> atBound; // ETSBounds::Usual only: ES parameters held on a bound ("level"/"slope"/"seasonal"/"damp")
+  std::vector<std::string> atBound; // held on a bound: ES parameters (ETSBounds::Usual), "ma<j>"/"ar<j>" (partial autocorrelation j)
+  int armaP = 0, armaQ = 0; // orders of the ARMA errors fitted (0, 0: white noise)
+  // ModelETSOptions::armaAuto only (armaIdentified true): the largest order
+  // tried, the Hannan-Rissanen choice (it can be rejected by the joint fit:
+  // then armaP = armaQ = 0), and the armaCriterion values, at the common
+  // sample size, of the white-noise and the ARMA fit (NaN when the
+  // Hannan-Rissanen choice was white noise, so no joint fit was made).
+  bool armaIdentified = false;
+  int armaMaxOrder = 0, armaHrP = 0, armaHrQ = 0;
+  double armaScoreWhite = arma::datum::nan, armaScoreArma = arma::datum::nan;
 };
 
 ETSResult modelETS(const vec &y, const ModelETSOptions &opts);
@@ -121,11 +167,13 @@ ETSResult modelETS(const vec &y, const ModelETSOptions &opts);
 // the pieces of the fit: the series it was fitted to (`y`), its type code
 // and seasonal periods (ModelETSOptions::model[0]/seasonalPeriods), its
 // natural-scale parameters (ETSResult::par) and the inputs' contributions
-// (ETSResult::tfout, at least y.n_elem rows). Exactly what modelETS with
-// components = true computes, without fitting anything: for a fit made
-// with components = false.
+// (ETSResult::tfout, at least y.n_elem rows), and its ARMA orders
+// (ETSResult::armaP/armaQ; par then holds ma1..maq, ar1..arp after the ES
+// parameters). Exactly what modelETS with components = true computes,
+// without fitting anything: for a fit made with components = false.
 void etsDecompose(const vec &y, const std::string &code, const std::vector<int> &seasonalPeriods,
-                  const vec &par, const mat &tfout, mat &comp, std::vector<std::string> &compNames);
+                  const vec &par, const mat &tfout, mat &comp, std::vector<std::string> &compNames, int armaP = 0,
+                  int armaQ = 0);
 
 // modelETSauto: automatic ES *type* selection -- fits every ES shape
 // applicable to `y` (NN/AN/DN always; NA/AA/DA too when
@@ -173,6 +221,16 @@ struct AutoETSOptions {
   // Decomposition of the final fit (ModelETSOptions::components); the
   // candidates are never decomposed.
   bool components = true;
+  // ARMA errors of fixed orders (ModelETSOptions::armaP/armaQ) in every
+  // candidate and the final fit; the orders are not searched.
+  int armaP = 0, armaQ = 0;
+  // Automatic ARMA identification (ModelETSOptions::armaAuto, with
+  // infoCriterion) on the selected type only: the candidates are compared
+  // with white-noise errors (armaP/armaQ ignored). armaMaxOrder < 0: the
+  // default of ModelETSOptions::armaMaxOrder from seasonalPeriods (also when
+  // the selected type is not seasonal).
+  bool armaAuto = false;
+  int armaMaxOrder = -1;
 };
 
 // One ES type tried, and how it fared. `par` is kept (not just the

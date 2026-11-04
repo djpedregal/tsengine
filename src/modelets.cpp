@@ -1,4 +1,5 @@
 #include "modelets.h"
+#include "hannanrissanen.h"
 
 #include <algorithm>
 #include <cctype>
@@ -719,6 +720,189 @@ void esBoundedToNatural(const std::vector<ESSlot> &slots, const vec &f, vec &nat
   }
 }
 
+// --- ARMA errors (ModelETSOptions::armaP/armaQ) ---
+//
+// The ES innovations become an ARMA(p,q) process d_t,
+// (1-ar1*B-...-arp*B^p) d_t = (1+ma1*B+...+maq*B^q) e_t, which drives the
+// states exactly as e_t did. The state space's transfer function from d_t
+// to y_t is the ES type's own, Theta(B)/Delta(B), so the reduced form is
+//   Theta(B)(1+ma1*B+...) / Delta(B)(1-ar1*B-...)
+// (the ES string with one more factor on each side). Both ARMA polynomials
+// are written in the form 1 - phi_1*B - ... - phi_k*B^k with phi given by
+// partial autocorrelations r_j through the Durbin-Levinson recursion
+//   phi^(j)_j = r_j,  phi^(j)_i = phi^(j-1)_i - r_j*phi^(j-1)_{j-i},
+// which covers exactly the polynomials with every root outside the unit
+// circle when |r_j| < 1 (Barndorff-Nielsen & Schou 1973; Jones 1980). The
+// optimizer works on the r_j ("ar<j>_r", "ma<j>_r"), each in the box
+// |r_j| <= kArmaPacfMax, so AR stationary and MA invertible; a r_j that
+// ends on its bound is held there by modelTF's active-set loop (as the ES
+// bounds) and reported in ETSResult::atBound under the coefficient's name.
+// The box is not tanh(u_j) with u_j free: when the likelihood's optimum is
+// on the unit circle (an AR(1) on a series that needs one more difference)
+// u_j ran off to where tanh(u_j) is 1 in double precision, a unit root with
+// a spuriously small standard error. The results are returned as
+// ar_j = phi_j(AR) and ma_j = -phi_j(MA).
+
+// The bound on each partial autocorrelation: checkUnitRoots()'s threshold,
+// which it is exactly for an AR(1)/MA(1).
+const double kArmaPacfMax = 0.997;
+
+// Symbolic phi_1..phi_k (index 1..k; 0 unused) of the partial
+// autocorrelations named in `r`.
+std::vector<CoefMap> pacfToCoefSymbolic(const std::vector<std::string> &r) {
+  std::vector<CoefMap> phi(1);
+  for (size_t k = 1; k <= r.size(); ++k) {
+    std::vector<CoefMap> next(k + 1);
+    for (size_t i = 1; i < k; ++i) next[i] = coefSub(phi[i], coefMul(coefParam(r[k - 1]), phi[k - i]));
+    next[k] = coefParam(r[k - 1]);
+    phi = next;
+  }
+  return phi;
+}
+
+// The optimizer's name of the j-th partial autocorrelation coordinate of
+// the AR ("ar") or MA ("ma") polynomial.
+std::string armaCoordName(const std::string &prefix, int j) { return prefix + std::to_string(j) + "_r"; }
+
+// The ARMA factor (DSL) on the optimizer's coordinates:
+// (1-phi_1*B-...-phi_k*B^k), phi from <prefix><j>_r. Empty for k = 0.
+// First appearance follows j: phi_1 = r_1 - r_1*r_2 - r_2*r_3 - ... -
+// r_{k-1}*r_k, rendered by lowest-ranked name, introduces r_1..r_k in order.
+std::string armaFactorConstrained(int k, const std::string &prefix) {
+  if (k <= 0) return "";
+  std::vector<std::string> r;
+  std::map<std::string, int> order;
+  for (int j = 1; j <= k; ++j) {
+    r.push_back(armaCoordName(prefix, j));
+    order[r.back()] = j - 1;
+  }
+  std::vector<CoefMap> phi = pacfToCoefSymbolic(r);
+  std::ostringstream m;
+  m << "(1";
+  for (int j = 1; j <= k; ++j) {
+    CoefMap c = coefNeg(phi[j]);
+    if (c.empty()) continue;
+    m << "+(" << renderCoef(c, order) << ")*B";
+    if (j > 1) m << j;
+  }
+  m << ")";
+  return m.str();
+}
+
+// The same factor on the natural coefficients, as in modelTF's ARIMA
+// strings: "(1+ma1*B+...)" (MA) or "(1-ar1*B-...)" (AR). Empty for k = 0.
+std::string armaFactorNatural(int k, bool ma) {
+  if (k <= 0) return "";
+  std::ostringstream m;
+  m << "(1";
+  for (int j = 1; j <= k; ++j) {
+    m << (ma ? "+ma" : "-ar") << j << "*B";
+    if (j > 1) m << j;
+  }
+  m << ")";
+  return m.str();
+}
+
+// "NUM/DEN" -> "NUM" + numFactor + "/" + "DEN" + denFactor (split at the
+// first '/' outside parentheses; the ES reduced forms have exactly one).
+std::string appendFactors(const std::string &form, const std::string &numFactor, const std::string &denFactor) {
+  if (numFactor.empty() && denFactor.empty()) return form;
+  int depth = 0;
+  for (size_t i = 0; i < form.size(); ++i) {
+    char c = form[i];
+    if (c == '(') ++depth;
+    else if (c == ')') --depth;
+    else if (c == '/' && depth == 0) return form.substr(0, i) + numFactor + "/" + form.substr(i + 1) + denFactor;
+  }
+  return form + numFactor + "/" + "1" + denFactor; // no denominator (not produced by any ES type)
+}
+
+// The ES reduced form `esForm` with ARMA(p,q) errors, on the natural
+// coefficients (constrained = false) or the optimizer's coordinates.
+std::string withArmaErrors(const std::string &esForm, int p, int q, bool constrained) {
+  return appendFactors(esForm, constrained ? armaFactorConstrained(q, "ma") : armaFactorNatural(q, true),
+                       constrained ? armaFactorConstrained(p, "ar") : armaFactorNatural(p, false));
+}
+
+// Partial autocorrelations r -> phi (1 - phi_1*B - ...), and D = dphi/dr.
+void pacfToCoef(const vec &r, vec &phi, mat &D) {
+  const arma::uword k = r.n_elem;
+  phi.zeros(k);
+  D.zeros(k, k);
+  for (arma::uword j = 0; j < k; ++j) {
+    vec phiOld = phi;
+    mat Dold = D;
+    for (arma::uword i = 0; i < j; ++i) {
+      phi(i) = phiOld(i) - r(j) * phiOld(j - 1 - i);
+      D.row(i) = Dold.row(i) - r(j) * Dold.row(j - 1 - i);
+      D(i, j) -= phiOld(j - 1 - i);
+    }
+    phi(j) = r(j);
+    D.row(j).zeros();
+    D(j, j) = 1.0;
+  }
+}
+
+// phi -> partial autocorrelations (the step-down recursion, inverse of
+// pacfToCoef), each kept within |r| <= kArmaPacfMax (a polynomial outside
+// the region, e.g. a caller's par0, gets a nearby one inside it).
+vec coefToPacf(const vec &phiIn) {
+  const double rmax = kArmaPacfMax;
+  vec phi = phiIn;
+  const arma::uword k = phi.n_elem;
+  vec r(k, arma::fill::zeros);
+  for (arma::uword j = k; j-- > 0;) {
+    double rj = std::min(std::max(phi(j), -rmax), rmax);
+    r(j) = rj;
+    vec prev(j);
+    for (arma::uword i = 0; i < j; ++i) prev(i) = (phi(i) + rj * phi(j - 1 - i)) / (1.0 - rj * rj);
+    phi = prev;
+  }
+  return r;
+}
+
+// Natural ARMA coefficients (ma1..maq, then ar1..arp) -> the optimizer's
+// coordinates r (same order).
+vec armaNaturalToCoords(const vec &nat, int p, int q) {
+  vec r(p + q);
+  if (q > 0) r.head(q) = coefToPacf(-nat.head(q));
+  if (p > 0) r.tail(p) = coefToPacf(nat.tail(p));
+  return r;
+}
+
+// The optimizer's coordinates of the ARMA block (ma, then ar) starting at
+// `pos` of `f` -> natural values in `nat`, and their block of the Jacobian
+// d(natural)/d(f) in `J`.
+void armaCoordsToNatural(const vec &f, arma::uword pos, int p, int q, vec &nat, mat &J) {
+  auto block = [&](arma::uword start, int k, double sign) {
+    if (k <= 0 || start + k > f.n_elem) return;
+    vec phi;
+    mat D;
+    pacfToCoef(f.subvec(start, start + k - 1), phi, D);
+    nat.subvec(start, start + k - 1) = sign * phi;
+    J.submat(start, start, start + k - 1, start + k - 1) = sign * D;
+  };
+  block(pos, q, -1.0);
+  block(pos + q, p, 1.0);
+}
+
+// Largest |partial autocorrelation| of 1 - phi_1*B - ... (the step-down
+// recursion without clamping); >= 1 means a root on or inside the unit
+// circle. Infinity when the recursion breaks down (|r| = 1 exactly).
+double pacfAbsMax(const vec &phiIn) {
+  vec phi = phiIn;
+  double mx = 0.0;
+  for (arma::uword j = phi.n_elem; j-- > 0;) {
+    double rj = phi(j);
+    mx = std::max(mx, std::fabs(rj));
+    if (!(std::fabs(rj) < 1.0)) return arma::datum::inf;
+    vec prev(j);
+    for (arma::uword i = 0; i < j; ++i) prev(i) = (phi(i) + rj * phi(j - 1 - i)) / (1.0 - rj * rj);
+    phi = prev;
+  }
+  return mx;
+}
+
 // Rewrites the parameter rows of modelTF's report table (between the
 // "PARAM" header, with the separator under it, and the next separator) for
 // the natural-scale estimates, and inserts `note` (one or more
@@ -785,6 +969,17 @@ std::string rewriteParamTable(const std::string &table, const std::vector<std::s
 // adjoint, O(n*K) each; so many missing values cost O(n*K) per iteration
 // and O(n + M + p^2) memory.
 //
+// ARMA errors (ModelETSOptions::armaP/armaQ): the states move with the
+// ARMA error d_t = y_t - yhat_t instead of e_t, and what is white, so what
+// the least squares minimize, is the innovation a_t of
+//   (1 - ar_1*B - ... - ar_p*B^p) d_t = (1 + ma_1*B + ... + ma_q*B^q) a_t,
+// a_t = d_t - sum ar_j*d_{t-j} - sum ma_j*a_{t-j} (zero presample, as the
+// conditional likelihood). At a missing observation the unknown is a_t
+// (prior variance the same), and d_t = a_t + sum ar_j*d_{t-j} + sum
+// ma_j*a_{t-j} still moves the states. Everything stays affine in the seed
+// and the missing innovations, so the computation is the same with the
+// ARMA memory added to the recursion, its adjoint and the Gram pass.
+//
 // x0 is not fully identified: a constant can move from the level to any
 // seasonal and, for two periods with gcd g > 1, a g-periodic pattern from
 // one seasonal to the other, leaving every error unchanged. The
@@ -801,13 +996,16 @@ struct InnovationsResult {
 
 // The recursions of one ES model over the time points of z (NaN = missing).
 // Inputs: the seed x0 (l, [b,] then one cycle of each seasonal, slot k of
-// s_i being its value at the times congruent to k mod m_i), the errors at
-// the missing time points, and optionally the data.
+// s_i being its value at the times congruent to k mod m_i), the errors
+// (innovations, with ARMA errors) at the missing time points, and
+// optionally the data. ar/ma: the ARMA errors' coefficients (empty: white
+// noise).
 class InnovationsRecursion {
  public:
   InnovationsRecursion(const vec &z, double alpha, double beta, double damp, bool hasTrend, const vec &gammas,
-                       const std::vector<int> &periods)
+                       const std::vector<int> &periods, const vec &ar, const vec &ma)
       : z_(z), alpha_(alpha), beta_(beta), phi_(hasTrend ? damp : 0.0), hasTrend_(hasTrend), gammas_(gammas),
+        ar_(ar), ma_(ma), P_(ar.n_elem), Q_(ma.n_elem),
         N_(z.n_elem), K_(periods.size()), off_(periods.size()), m_(periods.size()), missPos_(z.n_elem, 0) {
     p_ = hasTrend ? 2 : 1;
     for (arma::uword i = 0; i < K_; ++i) {
@@ -856,21 +1054,43 @@ class InnovationsRecursion {
     double lamL = 0.0, lamB = 0.0;
     std::vector<vec> lamS(K_);
     for (arma::uword i = 0; i < K_; ++i) lamS[i].zeros(m_[i]);
+    vec lamD(P_, arma::fill::zeros), lamA(Q_, arma::fill::zeros); // the ARMA memories (d_{t-1}, ... / a_{t-1}, ...)
     gMiss.zeros(M_);
     for (arma::uword t = N_; t-- > 0;) {
-      // adjoint of e_t, through the updates of step t and its own output
-      double eBar = alpha_ * lamL + beta_ * lamB;
-      for (arma::uword i = 0; i < K_; ++i) eBar += gammas_(i) * lamS[i](t % m_[i]);
+      // adjoint of d_t (the error that moves the states) and of e_t (the
+      // innovation; equal without ARMA errors), through the updates of
+      // step t, the memory shift and the step's own output
+      double dBar = alpha_ * lamL + beta_ * lamB;
+      for (arma::uword i = 0; i < K_; ++i) dBar += gammas_(i) * lamS[i](t % m_[i]);
+      double eBar = 0.0;
+      if (P_ > 0) {
+        dBar += lamD(0);
+        for (arma::uword j = 0; j + 1 < P_; ++j) lamD(j) = lamD(j + 1);
+        lamD(P_ - 1) = 0.0;
+      }
+      if (Q_ > 0) {
+        eBar = lamA(0);
+        for (arma::uword j = 0; j + 1 < Q_; ++j) lamA(j) = lamA(j + 1);
+        lamA(Q_ - 1) = 0.0;
+      }
       double newB = phi_ * (lamL + lamB);
+      double memBar; // adjoint of sum ar_j*d_{t-j} + sum ma_j*e_{t-j}
       if (observed(t)) {
-        // e_t = y_t - (l + damp*b + sum_i s_i)
+        // e_t = d_t - memory, d_t = y_t - (l + damp*b + sum_i s_i)
         eBar += w(t);
-        lamL -= eBar;
-        newB -= phi_ * eBar;
-        for (arma::uword i = 0; i < K_; ++i) lamS[i](t % m_[i]) -= eBar;
+        dBar += eBar;
+        memBar = -eBar;
+        lamL -= dBar;
+        newB -= phi_ * dBar;
+        for (arma::uword i = 0; i < K_; ++i) lamS[i](t % m_[i]) -= dBar;
       } else {
+        // d_t = e_t + memory, e_t the unknown
+        eBar += dBar;
+        memBar = dBar;
         gMiss(missPos_[t]) = eBar;
       }
+      for (arma::uword j = 0; j < P_; ++j) lamD(j) += ar_(j) * memBar;
+      for (arma::uword j = 0; j < Q_; ++j) lamA(j) += ma_(j) * memBar;
       lamB = hasTrend_ ? newB : 0.0;
     }
     gSeed.zeros(p_);
@@ -895,23 +1115,33 @@ class InnovationsRecursion {
     const arma::uword blockSize = 256;
     mat buf(nc, blockSize);
     arma::uword nb = 0;
-    vec e(nc);
+    vec d(nc), e(nc), mem(nc);
+    mat Dh(nc, P_, arma::fill::zeros), Ah(nc, Q_, arma::fill::zeros); // ARMA memories, newest first
     for (arma::uword t = 0; t < N_; ++t) {
+      mem.zeros();
+      for (arma::uword j = 0; j < P_; ++j) mem += ar_(j) * Dh.col(j);
+      for (arma::uword j = 0; j < Q_; ++j) mem += ma_(j) * Ah.col(j);
       if (observed(t)) {
-        e = -(lev + phi_ * slo);
-        for (arma::uword i = 0; i < K_; ++i) e -= S[i].col(t % m_[i]);
-        e(0) += z_(t);
+        d = -(lev + phi_ * slo);
+        for (arma::uword i = 0; i < K_; ++i) d -= S[i].col(t % m_[i]);
+        d(0) += z_(t);
+        e = d - mem;
         buf.col(nb++) = e;
         if (nb == blockSize) {
           G += buf * buf.t();
           nb = 0;
         }
       } else {
-        e.zeros(); // the missing errors enter separately (eMiss)
+        e.zeros(); // the missing innovations enter separately (eMiss)
+        d = mem;
       }
-      lev += phi_ * slo + alpha_ * e;
-      if (hasTrend_) slo = phi_ * slo + beta_ * e;
-      for (arma::uword i = 0; i < K_; ++i) S[i].col(t % m_[i]) += gammas_(i) * e;
+      lev += phi_ * slo + alpha_ * d;
+      if (hasTrend_) slo = phi_ * slo + beta_ * d;
+      for (arma::uword i = 0; i < K_; ++i) S[i].col(t % m_[i]) += gammas_(i) * d;
+      for (arma::uword j = P_; j-- > 1;) Dh.col(j) = Dh.col(j - 1);
+      if (P_ > 0) Dh.col(0) = d;
+      for (arma::uword j = Q_; j-- > 1;) Ah.col(j) = Ah.col(j - 1);
+      if (Q_ > 0) Ah.col(0) = e;
     }
     if (nb > 0) G += buf.cols(0, nb - 1) * buf.cols(0, nb - 1).t();
     A = G.submat(1, 1, p_, p_);
@@ -942,19 +1172,34 @@ class InnovationsRecursion {
 
  private:
   // One pass of the recursions; visit(t, e_t, l_t, s) after each step's
-  // update (s[i](t % m_i) is then s_i,t).
+  // update (s[i](t % m_i) is then s_i,t; e_t the innovation).
   template <class Visit>
   void run(const vec &x0, const vec &eMiss, bool withData, Visit visit) const {
     double l = x0(0), b = hasTrend_ ? x0(1) : 0.0;
     std::vector<vec> S(K_);
     for (arma::uword i = 0; i < K_; ++i) S[i] = x0.subvec(off_[i], off_[i] + m_[i] - 1);
+    vec Dh(P_, arma::fill::zeros), Ah(Q_, arma::fill::zeros); // ARMA memories, newest first
     for (arma::uword t = 0; t < N_; ++t) {
-      double pred = l + phi_ * b;
-      for (arma::uword i = 0; i < K_; ++i) pred += S[i](t % m_[i]);
-      double et = observed(t) ? (withData ? z_(t) : 0.0) - pred : eMiss(missPos_[t]);
-      l += phi_ * b + alpha_ * et;
-      if (hasTrend_) b = phi_ * b + beta_ * et;
-      for (arma::uword i = 0; i < K_; ++i) S[i](t % m_[i]) += gammas_(i) * et;
+      double mem = 0.0;
+      for (arma::uword j = 0; j < P_; ++j) mem += ar_(j) * Dh(j);
+      for (arma::uword j = 0; j < Q_; ++j) mem += ma_(j) * Ah(j);
+      double dt, et;
+      if (observed(t)) {
+        double pred = l + phi_ * b;
+        for (arma::uword i = 0; i < K_; ++i) pred += S[i](t % m_[i]);
+        dt = (withData ? z_(t) : 0.0) - pred;
+        et = dt - mem;
+      } else {
+        et = eMiss(missPos_[t]);
+        dt = et + mem;
+      }
+      l += phi_ * b + alpha_ * dt;
+      if (hasTrend_) b = phi_ * b + beta_ * dt;
+      for (arma::uword i = 0; i < K_; ++i) S[i](t % m_[i]) += gammas_(i) * dt;
+      for (arma::uword j = P_; j-- > 1;) Dh(j) = Dh(j - 1);
+      if (P_ > 0) Dh(0) = dt;
+      for (arma::uword j = Q_; j-- > 1;) Ah(j) = Ah(j - 1);
+      if (Q_ > 0) Ah(0) = et;
       visit(t, et, l, S);
     }
   }
@@ -963,13 +1208,16 @@ class InnovationsRecursion {
   double alpha_, beta_, phi_;
   bool hasTrend_;
   vec gammas_;
+  vec ar_, ma_;
+  arma::uword P_, Q_;
   arma::uword N_, K_, p_ = 0, M_ = 0;
   std::vector<arma::uword> off_, m_, missPos_;
 };
 
 InnovationsResult innovationsDecompose(const vec &z, double alpha, double beta, double damp, bool hasTrend,
-                                       const vec &gammas, const std::vector<int> &periods) {
-  InnovationsRecursion rec(z, alpha, beta, damp, hasTrend, gammas, periods);
+                                       const vec &gammas, const std::vector<int> &periods, const vec &ar,
+                                       const vec &ma) {
+  InnovationsRecursion rec(z, alpha, beta, damp, hasTrend, gammas, periods, ar, ma);
   const arma::uword p = rec.nSeed(), M = rec.nMissing();
 
   // A generalized inverse of A = Z'Z: minimum norm on unit-diagonal scaling
@@ -1034,7 +1282,8 @@ InnovationsResult innovationsDecompose(const vec &z, double alpha, double beta, 
 } // namespace
 
 void etsDecompose(const vec &y, const std::string &code, const std::vector<int> &seasonalPeriods,
-                  const vec &par, const mat &tfout, mat &comp, std::vector<std::string> &compNames) {
+                  const vec &par, const mat &tfout, mat &comp, std::vector<std::string> &compNames, int armaP,
+                  int armaQ) {
   // Type and periods resolved as modelETS() does.
   int s = 12;
   ETSType type = parseETSType(code, s);
@@ -1047,8 +1296,9 @@ void etsDecompose(const vec &y, const std::string &code, const std::vector<int> 
   const arma::uword Ntf = tfout.n_cols;
   if (Ntf > 0 && tfout.n_rows < N)
     throw std::invalid_argument("etsDecompose: tfout must have at least as many rows as y");
-  if (par.n_elem < slots.size())
-    throw std::invalid_argument("etsDecompose: par has fewer elements than the ES type has parameters");
+  if (armaP < 0 || armaQ < 0) throw std::invalid_argument("etsDecompose: armaP and armaQ must be >= 0");
+  if (par.n_elem < slots.size() + (arma::uword)(armaP + armaQ))
+    throw std::invalid_argument("etsDecompose: par has fewer elements than the model has ES and ARMA parameters");
 
   bool hasSeasonal = (type == ETSType::NA || type == ETSType::AA || type == ETSType::DA);
   std::vector<int> compPeriods = multiSeason ? periods : (hasSeasonal ? std::vector<int>{s} : std::vector<int>{});
@@ -1081,13 +1331,22 @@ void etsDecompose(const vec &y, const std::string &code, const std::vector<int> 
     }
   }
   bool hasTrend = type == ETSType::AN || type == ETSType::DN || type == ETSType::AA || type == ETSType::DA;
-  InnovationsResult ir = innovationsDecompose(zh, alpha, beta, damp, hasTrend, gammas, compPeriods);
+  // ARMA errors: ma1..maq, then ar1..arp, after the ES parameters
+  const arma::uword n0 = slots.size();
+  vec ma = armaQ > 0 ? vec(par.subvec(n0, n0 + armaQ - 1)) : vec();
+  vec ar = armaP > 0 ? vec(par.subvec(n0 + armaQ, n0 + armaQ + armaP - 1)) : vec();
+  InnovationsResult ir = innovationsDecompose(zh, alpha, beta, damp, hasTrend, gammas, compPeriods, ar, ma);
   comp.col(0) = ir.level;
   if (!compPeriods.empty()) comp.cols(1, compPeriods.size()) = ir.seasonal;
   comp.col(1 + nSeasCols) = ir.irregular;
 }
 
+namespace {
+ETSResult modelETSArmaAuto(const vec &y, const ModelETSOptions &opts);
+}
+
 ETSResult modelETS(const vec &y, const ModelETSOptions &opts) {
+  if (opts.armaAuto) return modelETSArmaAuto(y, opts);
   std::vector<std::string> modelStrings = resolveModelInput(opts.model);
   if (modelStrings.empty())
     throw std::invalid_argument("modelETS: model must have at least one component (the ES type code)");
@@ -1106,20 +1365,27 @@ ETSResult modelETS(const vec &y, const ModelETSOptions &opts) {
     throw std::invalid_argument("modelETS: seasonalPeriods must not contain repeated periods");
   bool multiSeason = periods.size() > 1;
   if (periods.size() == 1) s = periods[0];
-  const std::string naturalForm =
+  const int P = opts.armaP, Q = opts.armaQ;
+  if (P < 0 || Q < 0) throw std::invalid_argument("modelETS: armaP and armaQ must be >= 0");
+  const bool hasArma = P + Q > 0;
+  const std::string naturalEsForm =
       multiSeason ? buildReducedFormStringGeneral(type, periods) : buildReducedFormString(type, s);
+  // With ARMA errors (see withArmaErrors()): what the table shows, on the
+  // natural coefficients.
+  const std::string naturalForm = withArmaErrors(naturalEsForm, P, Q, false);
   const std::vector<ESSlot> slots = esSlots(type, multiSeason ? (int)periods.size() : 0);
+  const arma::uword n0 = slots.size();
   std::vector<std::string> reducedForm = modelStrings;
-  reducedForm[0] = bounded ? boundedReducedForm(naturalForm, slots) : naturalForm;
+  reducedForm[0] = withArmaErrors(bounded ? boundedReducedForm(naturalEsForm, slots) : naturalEsForm, P, Q, true);
   {
     // Defensive: the ES parameters (bounded coordinates) must be the
-    // leading parameters, in slot order (par is indexed by slot below and
-    // documented in that order).
-    std::vector<std::string> pn = parseModel({reducedForm[0]}).paramNames;
-    bool okOrder = pn.size() == slots.size();
-    for (size_t i = 0; okOrder && i < slots.size(); ++i)
-      okOrder = pn[i] == (bounded ? esBoundedName(slots[i]) : slots[i].name);
-    if (!okOrder)
+    // leading parameters, in slot order, then the MA and AR coordinates
+    // (par is indexed that way below and documented in that order).
+    std::vector<std::string> expected;
+    for (const ESSlot &sl : slots) expected.push_back(bounded ? esBoundedName(sl) : sl.name);
+    for (int j = 1; j <= Q; ++j) expected.push_back(armaCoordName("ma", j));
+    for (int j = 1; j <= P; ++j) expected.push_back(armaCoordName("ar", j));
+    if (parseModel({reducedForm[0]}).paramNames != expected)
       throw std::logic_error("modelETS: internal error, unexpected parameter order in the reduced form");
   }
 
@@ -1154,45 +1420,65 @@ ETSResult modelETS(const vec &y, const ModelETSOptions &opts) {
 
   TFResult tfRes;
   std::vector<std::string> atBound;
-  if (!bounded) {
+  if (!bounded && !hasArma) {
     tfRes = modelTF(y, tfOpts);
   } else {
-    // ETSBounds::Usual (see modelets.h): fit on the bounded
-    // parameterization with every ES coordinate in its box. modelTF()'s
-    // active-set loop (see ModelTFOptions) holds any that ends on a bound
-    // fixed there and refits from the same starting point (not warm-started
-    // from the previous optimum, which leaves qnpp's Hessian approximation
-    // too crude for covpar -- see modelETSauto's final refit), until no new
-    // parameter reaches a bound.
-    arma::uword n0 = slots.size();
+    // The optimizer works on other coordinates than the natural ones:
+    // ETSBounds::Usual (see modelets.h) fits on the bounded
+    // parameterization with every ES coordinate in its box (modelTF()'s
+    // active-set loop, see ModelTFOptions, holds any that ends on a bound
+    // fixed there and refits from the same starting point, until no new
+    // parameter reaches a bound), and ARMA errors on the partial
+    // autocorrelation coordinates (see withArmaErrors()).
+    const arma::uword nArma = (arma::uword)(P + Q);
     vec natStart = multiSeason ? esInitialPar0General(type, (int)periods.size()) : esInitialPar0(type);
-    vec extraStart; // caller-supplied starting values beyond the ES ones (inputs)
+    natStart = arma::join_cols(natStart, vec(nArma, arma::fill::zeros)); // white-noise errors to start
+    vec extraStart; // caller-supplied starting values beyond the ES and ARMA ones (inputs)
     if (!opts.par0.is_empty()) {
-      arma::uword k = std::min(n0, opts.par0.n_elem);
+      arma::uword k = std::min(n0 + nArma, opts.par0.n_elem);
       natStart.subvec(0, k - 1) = opts.par0.subvec(0, k - 1);
-      if (opts.par0.n_elem > n0) extraStart = opts.par0.subvec(n0, opts.par0.n_elem - 1);
+      if (opts.par0.n_elem > n0 + nArma) extraStart = opts.par0.subvec(n0 + nArma, opts.par0.n_elem - 1);
     }
-    vec start = esNaturalToBounded(slots, natStart);
-    vec lo(n0), hi(n0);
-    for (arma::uword i = 0; i < n0; ++i) esRoleBox(slots[i].role, lo(i), hi(i));
-    tfOpts.lower = lo;
-    tfOpts.upper = hi;
+    vec start = natStart;
+    if (bounded) start.head(n0) = esNaturalToBounded(slots, natStart.head(n0));
+    if (hasArma) start.subvec(n0, n0 + nArma - 1) = armaNaturalToCoords(natStart.subvec(n0, n0 + nArma - 1), P, Q);
+    {
+      // Boxes: the ES coordinates' with ETSBounds::Usual (else free), the
+      // partial autocorrelations' always.
+      vec lo(n0 + nArma), hi(n0 + nArma);
+      lo.fill(-arma::datum::inf);
+      hi.fill(arma::datum::inf);
+      for (arma::uword i = 0; bounded && i < n0; ++i) esRoleBox(slots[i].role, lo(i), hi(i));
+      for (arma::uword i = n0; i < n0 + nArma; ++i) {
+        lo(i) = -kArmaPacfMax;
+        hi(i) = kArmaPacfMax;
+      }
+      tfOpts.lower = lo;
+      tfOpts.upper = hi;
+    }
+    // modelTF pads a short par0 with its last value, so the inputs have
+    // always started from the last ES coordinate; with ARMA coordinates
+    // after it, that value is passed explicitly.
+    if (extraStart.is_empty() && hasArma && opts.u.n_cols > 0)
+      extraStart = vec(1, arma::fill::value(start(n0 - 1)));
     tfOpts.par0 = extraStart.is_empty() ? start : vec(arma::join_cols(start, extraStart));
     tfRes = modelTF(y, tfOpts);
 
-    // Back to the natural scale (see boundedReducedForm); covpar by the
-    // delta method, with a fixed coordinate contributing no variance and a
-    // parameter on a bound getting no standard error (NaN row/column).
+    // Back to the natural scale (see boundedReducedForm and
+    // armaCoordsToNatural); covpar by the delta method, with a fixed
+    // coordinate contributing no variance and a parameter on a bound
+    // getting no standard error (NaN row/column).
     vec f = tfRes.par;
     arma::uword n = f.n_elem;
-    vec nat;
-    mat J;
-    esBoundedToNatural(slots, f, nat, J);
+    vec nat = f;
+    mat J = arma::eye(n, n);
+    if (bounded) esBoundedToNatural(slots, f, nat, J);
+    if (hasArma) armaCoordsToNatural(f, n0, P, Q, nat, J);
     std::vector<std::string> names = parseModel(tfRes.model).paramNames;
     names.resize(n);
     std::vector<bool> onBound(n, false);
-    for (arma::uword i = 0; i < n0 && i < n; ++i)
-      onBound[i] = std::find(tfRes.atBound.begin(), tfRes.atBound.end(), names[i]) != tfRes.atBound.end();
+    for (arma::uword i = 0; i < n0 + nArma && i < n; ++i)
+      if (bounded || i >= n0) onBound[i] = std::find(tfRes.atBound.begin(), tfRes.atBound.end(), names[i]) != tfRes.atBound.end();
     mat C = tfRes.covpar;
     if (C.n_rows == n && C.n_cols == n) {
       for (arma::uword i = 0; i < n; ++i)
@@ -1210,24 +1496,26 @@ ETSResult modelETS(const vec &y, const ModelETSOptions &opts) {
     tfRes.par = nat;
     tfRes.covpar = C;
 
-    for (arma::uword i = 0; i < n0 && i < n; ++i) {
-      names[i] = slots[i].name;
+    for (arma::uword i = 0; i < n0 && i < n; ++i) names[i] = slots[i].name;
+    for (int j = 1; j <= Q && n0 + j - 1 < n; ++j) names[n0 + j - 1] = "ma" + std::to_string(j);
+    for (int j = 1; j <= P && n0 + Q + j - 1 < n; ++j) names[n0 + Q + j - 1] = "ar" + std::to_string(j);
+    for (arma::uword i = 0; i < n0 + nArma && i < n; ++i)
       if (onBound[i]) atBound.push_back(names[i]);
-    }
     vec se(n, arma::fill::value(arma::datum::nan));
     if (C.n_rows == n)
       for (arma::uword i = 0; i < n; ++i) se(i) = std::sqrt(std::fabs(C(i, i)));
 
     std::ostringstream note;
-    note << "Bounds: usual\n";
+    if (bounded) note << "Bounds: usual\n";
     if (!atBound.empty()) {
       note << "At bound (held fixed):";
       for (auto &nm : atBound) note << " " << nm;
       note << "\n";
     }
+    if (hasArma) note << "ARMA(" << P << "," << Q << ") errors: stationary and invertible\n";
     tfRes.table = rewriteParamTable(tfRes.table, names, nat, se, onBound, tfRes.grad, note.str());
     // "Model:" shows the reduced form in the natural parameters, matching
-    // the rows above, not the internal slope_r/seasonal*_r one.
+    // the rows above, not the internal slope_r/seasonal*_r/ma*_r/ar*_r one.
     size_t mpos = tfRes.table.find(reducedForm[0]);
     if (mpos != std::string::npos) tfRes.table.replace(mpos, reducedForm[0].size(), naturalForm);
   }
@@ -1248,7 +1536,8 @@ ETSResult modelETS(const vec &y, const ModelETSOptions &opts) {
   // The decomposition (ModelETSOptions::components).
   mat comp;
   std::vector<std::string> compNames;
-  if (opts.components) etsDecompose(y, modelStrings[0], opts.seasonalPeriods, tfRes.par, tfRes.tfout, comp, compNames);
+  if (opts.components)
+    etsDecompose(y, modelStrings[0], opts.seasonalPeriods, tfRes.par, tfRes.tfout, comp, compNames, P, Q);
 
   ETSResult result;
   result.e = e;
@@ -1270,6 +1559,8 @@ ETSResult modelETS(const vec &y, const ModelETSOptions &opts) {
   result.convergenceFlag = tfRes.convergenceFlag;
   result.convergence = tfRes.convergence;
   result.atBound = atBound;
+  result.armaP = P;
+  result.armaQ = Q;
   {
     static const std::string from = "Transfer Function Estimation Results";
     static const std::string to = "Exponential Smoothing Estimation Results";
@@ -1295,6 +1586,194 @@ double criterionValue(const ETSResult &res, InformationCriterion crit) {
     case InformationCriterion::HQC: return res.HQC;
   }
   return res.AICc;
+}
+
+const char *criterionName(InformationCriterion crit) {
+  switch (crit) {
+    case InformationCriterion::AIC: return "AIC";
+    case InformationCriterion::AICc: return "AICc";
+    case InformationCriterion::SBC: return "SBC";
+    case InformationCriterion::HQC: return "HQC";
+  }
+  return "AICc";
+}
+
+// Inserts `note` ('\n'-terminated lines) just before the separator above
+// the "PARAM" header of a report table (where rewriteParamTable puts its
+// notes); appended at the end when there is no such header.
+std::string insertTableNote(const std::string &table, const std::string &note) {
+  size_t hdr = table.find("\nPARAM");
+  size_t sep = hdr == std::string::npos ? std::string::npos : table.rfind("\n---", hdr - 1);
+  std::string out = table;
+  if (sep == std::string::npos) out += note;
+  else out.insert(sep + 1, note);
+  return out;
+}
+
+// ModelETSOptions::armaMaxOrder's default: min(max(2, s - 4), 6), s the
+// smallest period above 1; 5 without one.
+int defaultArmaMaxOrder(const std::vector<int> &periods) {
+  int s = 0;
+  for (int m : periods)
+    if (m > 1 && (s == 0 || m < s)) s = m;
+  return s == 0 ? 5 : std::min(std::max(2, s - 4), 6);
+}
+
+// ModelETSOptions::armaAuto (see modelets.h).
+ETSResult modelETSArmaAuto(const vec &y, const ModelETSOptions &opts) {
+  if (!opts.par0.is_empty())
+    throw std::invalid_argument("modelETS: par0 can't be given with automatic ARMA identification");
+  if (opts.method == "NONE")
+    throw std::invalid_argument("modelETS: automatic ARMA identification needs an estimation method (EML or CML)");
+
+  std::vector<std::string> modelStrings = resolveModelInput(opts.model);
+  if (modelStrings.empty())
+    throw std::invalid_argument("modelETS: model must have at least one component (the ES type code)");
+  int s = 12;
+  ETSType type = parseETSType(modelStrings[0], s);
+  std::vector<int> periods;
+  for (int m : opts.seasonalPeriods)
+    if (m > 1) periods.push_back(m);
+  if (periods.empty() && (type == ETSType::NA || type == ETSType::AA || type == ETSType::DA)) periods.push_back(s);
+  int maxOrder = opts.armaMaxOrder;
+  if (maxOrder < 0) maxOrder = defaultArmaMaxOrder(periods);
+  const arma::uword n0 =
+      esSlots(type, opts.seasonalPeriods.size() > 1 ? (int)opts.seasonalPeriods.size() : 0).size();
+
+  ModelETSOptions base = opts;
+  base.armaAuto = false;
+  base.armaP = base.armaQ = 0;
+
+  // Candidates: CML, no outliers, nothing reported (as modelETSauto's).
+  auto candidateOpts = [&](int p, int q) {
+    ModelETSOptions c = base;
+    c.armaP = p;
+    c.armaQ = q;
+    c.method = "CML";
+    c.outlier = {0};
+    c.components = false;
+    c.report = false;
+    c.covariance = false;
+    return c;
+  };
+  ETSResult white = modelETS(y, candidateOpts(0, 0));
+
+  // Hannan-Rissanen on the white-noise fit's residuals (the last infoN, its
+  // own residual count; any non-finite one taken as 0).
+  vec e = white.e.tail(std::min<arma::uword>(white.e.n_elem, (arma::uword)std::max(0.0, white.infoN)));
+  e.transform([](double v) { return std::isfinite(v) ? v : 0.0; });
+  // The whole grid by hannanRissanenGrid() (one long AR, shared cross
+  // products, one common sample): with 22 x 22 orders on hourly data, 529
+  // separate hannanRissanen() calls took 11 s. Orders the series can't
+  // take are cut down first.
+  maxOrder = std::min(maxOrder, std::max(0, (int)e.n_elem / 4 - 2));
+  int bestP = 0, bestQ = 0;
+  double bestScore = arma::datum::inf;
+  HRGridResult grid;
+  try {
+    grid = hannanRissanenGrid(e, maxOrder, maxOrder);
+  } catch (...) {
+    grid.ok = false;
+  }
+  for (int p = 0; grid.ok && p <= maxOrder; ++p) {
+    for (int q = 0; q <= maxOrder; ++q) {
+      double s2 = grid.sigma2(p, q);
+      if (!std::isfinite(s2) || s2 <= 0) continue;
+      // outside the region the fitted model can reach: discarded
+      if (p > 0 && !(pacfAbsMax(grid.ar[p][q]) < kArmaPacfMax)) continue;
+      if (q > 0 && !(pacfAbsMax(-grid.ma[p][q]) < kArmaPacfMax)) continue;
+      // per-observation criteria, as modelTF's and the HK search's
+      double N = (double)grid.nobsUsed, k = (double)(p + q);
+      if (N - k - 1 <= 0) continue;
+      double ld = std::log(s2), score = 0;
+      switch (opts.armaCriterion) {
+        case InformationCriterion::AIC: score = ld + 2.0 * k / N; break;
+        case InformationCriterion::AICc: score = ld + 2.0 * k / N + 2.0 * k * (k + 1) / (N - k - 1); break;
+        case InformationCriterion::SBC: score = ld + k * std::log(N) / N; break;
+        case InformationCriterion::HQC: score = ld + 2.0 * k * std::log(std::log(N)) / N; break;
+      }
+      if (score < bestScore) {
+        bestScore = score;
+        bestP = p;
+        bestQ = q;
+      }
+    }
+  }
+  // the chosen orders' coefficients, bias-corrected, seed the joint fit
+  vec seedAr, seedMa;
+  if (bestP + bestQ > 0) {
+    seedAr = grid.ar[bestP][bestQ];
+    seedMa = grid.ma[bestP][bestQ];
+    try {
+      HRResult hr = hannanRissanen(e, mat(), {}, bestP, bestQ, {}, {}, {}, false, 0, true);
+      if (hr.ok && hr.arCoef.is_finite() && hr.maCoef.is_finite()) {
+        seedAr = hr.arCoef;
+        seedMa = hr.maCoef;
+      }
+    } catch (...) {
+    }
+  }
+
+  // The Hannan-Rissanen choice fitted jointly with the ES model, and both
+  // compared on a common sample size (re-evaluated at their estimates,
+  // without refitting, with their own parameter penalty).
+  bool keep = false;
+  double scoreWhite = arma::datum::nan, scoreArma = arma::datum::nan;
+  vec jointPar;
+  if (bestP + bestQ > 0) {
+    try {
+      vec seed = arma::join_cols(white.par.head(n0), seedMa, seedAr);
+      if (white.par.n_elem > n0) seed = arma::join_cols(seed, white.par.tail(white.par.n_elem - n0));
+      ModelETSOptions jo = candidateOpts(bestP, bestQ);
+      jo.par0 = seed;
+      ETSResult joint = modelETS(y, jo);
+      double commonN = std::min(white.infoN, joint.infoN);
+      auto rescore = [&](const ETSResult &fit, int p, int q) {
+        ModelETSOptions ro = candidateOpts(p, q);
+        ro.method = "NONE";
+        ro.par0 = fit.par;
+        ro.infoCriterionRefN = (int)commonN;
+        ETSResult r = modelETS(y, ro);
+        penalizeCriteria(r.AIC, r.AICc, r.SBC, r.HQC, r.infoN, (int)fit.par.n_elem);
+        return criterionValue(r, opts.armaCriterion);
+      };
+      scoreWhite = rescore(white, 0, 0);
+      scoreArma = rescore(joint, bestP, bestQ);
+      keep = std::isfinite(scoreArma) && scoreArma < scoreWhite;
+      jointPar = joint.par;
+    } catch (...) {
+      keep = false;
+    }
+  }
+
+  ETSResult result;
+  if (keep) {
+    ModelETSOptions fo = base;
+    fo.armaP = bestP;
+    fo.armaQ = bestQ;
+    fo.par0 = jointPar;
+    result = modelETS(y, fo);
+  } else {
+    result = modelETS(y, base);
+  }
+  result.armaIdentified = true;
+  result.armaMaxOrder = maxOrder;
+  result.armaHrP = bestP;
+  result.armaHrQ = bestQ;
+  result.armaScoreWhite = scoreWhite;
+  result.armaScoreArma = scoreArma;
+
+  std::ostringstream note;
+  note << "ARMA identification (Hannan-Rissanen, orders up to " << maxOrder << "): ";
+  if (bestP + bestQ == 0) {
+    note << "white noise\n";
+  } else {
+    note << "ARMA(" << bestP << "," << bestQ << ") " << (keep ? "kept" : "rejected") << ", "
+         << criterionName(opts.armaCriterion) << " " << fmtFixed(scoreArma) << " vs " << fmtFixed(scoreWhite)
+         << " white noise\n";
+  }
+  if (opts.report) result.table = insertTableNote(result.table, note.str());
+  return result;
 }
 
 // modelETSauto's own list of "possible" ES models: the three non-seasonal
@@ -1432,6 +1911,8 @@ AutoETSResult modelETSauto(const vec &y, const AutoETSOptions &opts) {
     eopts.optimizer = opts.optimizer;
     eopts.infoCriterionRefN = refN;
     eopts.bounds = opts.bounds;
+    eopts.armaP = opts.armaP;
+    eopts.armaQ = opts.armaQ;
     eopts.par0 = par; // empty => modelETS's own per-type default seeding
     eopts.components = false; // candidates are only scored
     eopts.report = false;     // (their own unit-root check is below)
@@ -1467,7 +1948,8 @@ AutoETSResult modelETSauto(const vec &y, const AutoETSOptions &opts) {
       // |z|^168 = 1 - 2.6e-4). With the margin every seasonal type was
       // rejected there and the search fell back to a non-seasonal one.
       const double lagScale = isSeasonalEtsType(type) ? (double)seasonalPeriods.back() : 1.0;
-      ModelSpec spec = parseModel({naturalReducedFormFor(type, seasonalPeriods)});
+      ModelSpec spec =
+          parseModel({withArmaErrors(naturalReducedFormFor(type, seasonalPeriods), opts.armaP, opts.armaQ, false)});
       auto [numFlag, denFlag] = checkUnitRoots(spec.components[0], res.par, lagScale, 1.0 - 1e-6);
       if (numFlag || denFlag) {
         c.ok = false;
@@ -1595,6 +2077,13 @@ AutoETSResult modelETSauto(const vec &y, const AutoETSOptions &opts) {
   finalOpts.outlier = {0};
   finalOpts.optimizer = opts.optimizer;
   finalOpts.bounds = opts.bounds;
+  finalOpts.armaP = opts.armaP;
+  finalOpts.armaQ = opts.armaQ;
+  finalOpts.armaAuto = opts.armaAuto;
+  finalOpts.armaCriterion = opts.infoCriterion;
+  // the default largest order from the series' periods, also when the
+  // selected type is not seasonal
+  finalOpts.armaMaxOrder = opts.armaMaxOrder >= 0 ? opts.armaMaxOrder : defaultArmaMaxOrder(seasonalPeriods);
   finalOpts.components = opts.components;
   finalOpts.nofs.empty = false;
   finalOpts.nofs.isCount = true;

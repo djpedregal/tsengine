@@ -153,7 +153,7 @@ plot.tsengine_ets <- function(x, ...) plot.tsengine_fit(x, ...)
 print.tsengine_ets_auto <- function(x, ...) {
   nok <- sum(vapply(x$tried, `[[`, logical(1), "ok"))
   cat("Automatic Exponential Smoothing selection (model_ets_auto)\n")
-  label <- ets_display_label(x$best_code, x$seasonal_periods)
+  label <- ets_display_label(x$best_code, x$seasonal_periods, if (is.null(x$arma)) c(0L, 0L) else x$arma)
   cat("Winning type: ", label, "\n", sep = "")
   if (isTRUE(x$boxcox_applied)) cat(sprintf("Box-Cox lambda: %.4f\n", x$boxcox_lambda))
   cat(sprintf("Types tried: %d (successful: %d)\n", length(x$tried), nok))

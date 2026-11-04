@@ -281,8 +281,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // tsengine_modelETS_cpp
-Rcpp::List tsengine_modelETS_cpp(Rcpp::NumericVector y, Rcpp::Nullable<Rcpp::NumericMatrix> u, std::vector<std::string> model, bool nofs_empty, bool nofs_is_count, double nofs_count, Rcpp::Nullable<Rcpp::NumericMatrix> nofs_future, std::string method, Rcpp::NumericVector outlier, Rcpp::Nullable<Rcpp::NumericVector> par0, std::string optimizer, int infoCriterionRefN, std::string bounds, std::vector<int> seasonalPeriods, bool components);
-RcppExport SEXP _tsengine_tsengine_modelETS_cpp(SEXP ySEXP, SEXP uSEXP, SEXP modelSEXP, SEXP nofs_emptySEXP, SEXP nofs_is_countSEXP, SEXP nofs_countSEXP, SEXP nofs_futureSEXP, SEXP methodSEXP, SEXP outlierSEXP, SEXP par0SEXP, SEXP optimizerSEXP, SEXP infoCriterionRefNSEXP, SEXP boundsSEXP, SEXP seasonalPeriodsSEXP, SEXP componentsSEXP) {
+Rcpp::List tsengine_modelETS_cpp(Rcpp::NumericVector y, Rcpp::Nullable<Rcpp::NumericMatrix> u, std::vector<std::string> model, bool nofs_empty, bool nofs_is_count, double nofs_count, Rcpp::Nullable<Rcpp::NumericMatrix> nofs_future, std::string method, Rcpp::NumericVector outlier, Rcpp::Nullable<Rcpp::NumericVector> par0, std::string optimizer, int infoCriterionRefN, std::string bounds, std::vector<int> seasonalPeriods, bool components, int armaP, int armaQ, bool armaAuto, int armaMaxOrder, std::string armaCriterion);
+RcppExport SEXP _tsengine_tsengine_modelETS_cpp(SEXP ySEXP, SEXP uSEXP, SEXP modelSEXP, SEXP nofs_emptySEXP, SEXP nofs_is_countSEXP, SEXP nofs_countSEXP, SEXP nofs_futureSEXP, SEXP methodSEXP, SEXP outlierSEXP, SEXP par0SEXP, SEXP optimizerSEXP, SEXP infoCriterionRefNSEXP, SEXP boundsSEXP, SEXP seasonalPeriodsSEXP, SEXP componentsSEXP, SEXP armaPSEXP, SEXP armaQSEXP, SEXP armaAutoSEXP, SEXP armaMaxOrderSEXP, SEXP armaCriterionSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -301,13 +301,18 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< std::string >::type bounds(boundsSEXP);
     Rcpp::traits::input_parameter< std::vector<int> >::type seasonalPeriods(seasonalPeriodsSEXP);
     Rcpp::traits::input_parameter< bool >::type components(componentsSEXP);
-    rcpp_result_gen = Rcpp::wrap(tsengine_modelETS_cpp(y, u, model, nofs_empty, nofs_is_count, nofs_count, nofs_future, method, outlier, par0, optimizer, infoCriterionRefN, bounds, seasonalPeriods, components));
+    Rcpp::traits::input_parameter< int >::type armaP(armaPSEXP);
+    Rcpp::traits::input_parameter< int >::type armaQ(armaQSEXP);
+    Rcpp::traits::input_parameter< bool >::type armaAuto(armaAutoSEXP);
+    Rcpp::traits::input_parameter< int >::type armaMaxOrder(armaMaxOrderSEXP);
+    Rcpp::traits::input_parameter< std::string >::type armaCriterion(armaCriterionSEXP);
+    rcpp_result_gen = Rcpp::wrap(tsengine_modelETS_cpp(y, u, model, nofs_empty, nofs_is_count, nofs_count, nofs_future, method, outlier, par0, optimizer, infoCriterionRefN, bounds, seasonalPeriods, components, armaP, armaQ, armaAuto, armaMaxOrder, armaCriterion));
     return rcpp_result_gen;
 END_RCPP
 }
 // tsengine_etsComponents_cpp
-Rcpp::NumericMatrix tsengine_etsComponents_cpp(Rcpp::NumericVector y, std::string code, std::vector<int> seasonalPeriods, Rcpp::NumericVector par, Rcpp::NumericMatrix tfout);
-RcppExport SEXP _tsengine_tsengine_etsComponents_cpp(SEXP ySEXP, SEXP codeSEXP, SEXP seasonalPeriodsSEXP, SEXP parSEXP, SEXP tfoutSEXP) {
+Rcpp::NumericMatrix tsengine_etsComponents_cpp(Rcpp::NumericVector y, std::string code, std::vector<int> seasonalPeriods, Rcpp::NumericVector par, Rcpp::NumericMatrix tfout, int armaP, int armaQ);
+RcppExport SEXP _tsengine_tsengine_etsComponents_cpp(SEXP ySEXP, SEXP codeSEXP, SEXP seasonalPeriodsSEXP, SEXP parSEXP, SEXP tfoutSEXP, SEXP armaPSEXP, SEXP armaQSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -316,13 +321,15 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< std::vector<int> >::type seasonalPeriods(seasonalPeriodsSEXP);
     Rcpp::traits::input_parameter< Rcpp::NumericVector >::type par(parSEXP);
     Rcpp::traits::input_parameter< Rcpp::NumericMatrix >::type tfout(tfoutSEXP);
-    rcpp_result_gen = Rcpp::wrap(tsengine_etsComponents_cpp(y, code, seasonalPeriods, par, tfout));
+    Rcpp::traits::input_parameter< int >::type armaP(armaPSEXP);
+    Rcpp::traits::input_parameter< int >::type armaQ(armaQSEXP);
+    rcpp_result_gen = Rcpp::wrap(tsengine_etsComponents_cpp(y, code, seasonalPeriods, par, tfout, armaP, armaQ));
     return rcpp_result_gen;
 END_RCPP
 }
 // tsengine_modelETSauto_cpp
-Rcpp::List tsengine_modelETSauto_cpp(Rcpp::NumericVector y, std::vector<int> seasonalPeriods, std::string method, std::string optimizer, std::string infoCriterion, std::string boxcox, double boxcoxLambda, double boxcoxSearchLower, double boxcoxSearchUpper, int h, Rcpp::Nullable<Rcpp::NumericMatrix> u, std::vector<std::string> inputModels, std::string bounds, bool components);
-RcppExport SEXP _tsengine_tsengine_modelETSauto_cpp(SEXP ySEXP, SEXP seasonalPeriodsSEXP, SEXP methodSEXP, SEXP optimizerSEXP, SEXP infoCriterionSEXP, SEXP boxcoxSEXP, SEXP boxcoxLambdaSEXP, SEXP boxcoxSearchLowerSEXP, SEXP boxcoxSearchUpperSEXP, SEXP hSEXP, SEXP uSEXP, SEXP inputModelsSEXP, SEXP boundsSEXP, SEXP componentsSEXP) {
+Rcpp::List tsengine_modelETSauto_cpp(Rcpp::NumericVector y, std::vector<int> seasonalPeriods, std::string method, std::string optimizer, std::string infoCriterion, std::string boxcox, double boxcoxLambda, double boxcoxSearchLower, double boxcoxSearchUpper, int h, Rcpp::Nullable<Rcpp::NumericMatrix> u, std::vector<std::string> inputModels, std::string bounds, bool components, int armaP, int armaQ, bool armaAuto, int armaMaxOrder);
+RcppExport SEXP _tsengine_tsengine_modelETSauto_cpp(SEXP ySEXP, SEXP seasonalPeriodsSEXP, SEXP methodSEXP, SEXP optimizerSEXP, SEXP infoCriterionSEXP, SEXP boxcoxSEXP, SEXP boxcoxLambdaSEXP, SEXP boxcoxSearchLowerSEXP, SEXP boxcoxSearchUpperSEXP, SEXP hSEXP, SEXP uSEXP, SEXP inputModelsSEXP, SEXP boundsSEXP, SEXP componentsSEXP, SEXP armaPSEXP, SEXP armaQSEXP, SEXP armaAutoSEXP, SEXP armaMaxOrderSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -340,7 +347,11 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< std::vector<std::string> >::type inputModels(inputModelsSEXP);
     Rcpp::traits::input_parameter< std::string >::type bounds(boundsSEXP);
     Rcpp::traits::input_parameter< bool >::type components(componentsSEXP);
-    rcpp_result_gen = Rcpp::wrap(tsengine_modelETSauto_cpp(y, seasonalPeriods, method, optimizer, infoCriterion, boxcox, boxcoxLambda, boxcoxSearchLower, boxcoxSearchUpper, h, u, inputModels, bounds, components));
+    Rcpp::traits::input_parameter< int >::type armaP(armaPSEXP);
+    Rcpp::traits::input_parameter< int >::type armaQ(armaQSEXP);
+    Rcpp::traits::input_parameter< bool >::type armaAuto(armaAutoSEXP);
+    Rcpp::traits::input_parameter< int >::type armaMaxOrder(armaMaxOrderSEXP);
+    rcpp_result_gen = Rcpp::wrap(tsengine_modelETSauto_cpp(y, seasonalPeriods, method, optimizer, infoCriterion, boxcox, boxcoxLambda, boxcoxSearchLower, boxcoxSearchUpper, h, u, inputModels, bounds, components, armaP, armaQ, armaAuto, armaMaxOrder));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -359,9 +370,9 @@ static const R_CallMethodDef CallEntries[] = {
     {"_tsengine_tsengine_modelTF_cpp", (DL_FUNC) &_tsengine_tsengine_modelTF_cpp, 17},
     {"_tsengine_tsengine_cmlGradient_cpp", (DL_FUNC) &_tsengine_tsengine_cmlGradient_cpp, 4},
     {"_tsengine_tsengine_emlGradient_cpp", (DL_FUNC) &_tsengine_tsengine_emlGradient_cpp, 4},
-    {"_tsengine_tsengine_modelETS_cpp", (DL_FUNC) &_tsengine_tsengine_modelETS_cpp, 15},
-    {"_tsengine_tsengine_etsComponents_cpp", (DL_FUNC) &_tsengine_tsengine_etsComponents_cpp, 5},
-    {"_tsengine_tsengine_modelETSauto_cpp", (DL_FUNC) &_tsengine_tsengine_modelETSauto_cpp, 14},
+    {"_tsengine_tsengine_modelETS_cpp", (DL_FUNC) &_tsengine_tsengine_modelETS_cpp, 20},
+    {"_tsengine_tsengine_etsComponents_cpp", (DL_FUNC) &_tsengine_tsengine_etsComponents_cpp, 7},
+    {"_tsengine_tsengine_modelETSauto_cpp", (DL_FUNC) &_tsengine_tsengine_modelETSauto_cpp, 18},
     {NULL, NULL, 0}
 };
 

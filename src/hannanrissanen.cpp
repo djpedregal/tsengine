@@ -232,4 +232,69 @@ HRResult hannanRissanen(const vec &w, const mat &u, const std::vector<HRInput> &
   return res;
 }
 
+HRGridResult hannanRissanenGrid(const vec &w, int maxP, int maxQ, int longArOrder) {
+  if (!w.is_finite())
+    throw std::invalid_argument("hannanRissanenGrid: w must be finite (no NaN/Inf; gap-fill first)");
+  if (maxP < 0 || maxQ < 0) throw std::invalid_argument("hannanRissanenGrid: maxP and maxQ must be >= 0");
+  const arma::uword n = w.n_elem;
+  const int m = std::max(maxP, maxQ);
+  if ((arma::uword)m + 3 > n) throw std::invalid_argument("hannanRissanenGrid: series too short for the orders");
+
+  HRGridResult res;
+  res.sigma2.set_size(maxP + 1, maxQ + 1);
+  res.sigma2.fill(arma::datum::nan);
+  res.ar.assign(maxP + 1, std::vector<vec>(maxQ + 1));
+  res.ma.assign(maxP + 1, std::vector<vec>(maxQ + 1));
+
+  vec ahat;
+  if (maxQ > 0) {
+    res.longArOrder = longArOrder > 0 ? longArOrder : hrDefaultLongArOrder((int)n, maxP, maxQ, {}, {});
+    ahat = longArInnovations(w, (arma::uword)res.longArOrder);
+  }
+
+  // [w lags 1..maxP, ahat lags 1..maxQ] on rows t = m..n-1
+  const arma::uword nobs = n - (arma::uword)m;
+  mat X(nobs, (arma::uword)(maxP + maxQ));
+  vec y = w.subvec((arma::uword)m, n - 1);
+  for (int j = 1; j <= maxP; ++j) X.col(j - 1) = w.subvec((arma::uword)(m - j), n - 1 - (arma::uword)j);
+  for (int j = 1; j <= maxQ; ++j) X.col(maxP + j - 1) = ahat.subvec((arma::uword)(m - j), n - 1 - (arma::uword)j);
+  const mat G = X.t() * X;
+  const vec g = X.t() * y;
+  const double yy = arma::dot(y, y);
+  res.nobsUsed = (int)nobs;
+
+  // Each candidate's residual sum of squares from the cross products,
+  // RSS = y'y - g_s'beta (beta solving G_s beta = g_s, symmetric positive
+  // definite), O(k^3) instead of O(nobs*k) for the residuals themselves:
+  // with 23 x 23 orders on 2300 observations the residuals were most of the
+  // grid's time (57-80 ms -> a few ms). The subtraction loses relative
+  // precision when the fit explains nearly all of y'y, so the residuals are
+  // computed exactly when RSS < 1e-6 * y'y.
+  for (int p = 0; p <= maxP; ++p) {
+    for (int q = 0; q <= maxQ; ++q) {
+      arma::uvec idx(p + q);
+      for (int j = 0; j < p; ++j) idx(j) = (arma::uword)j;
+      for (int j = 0; j < q; ++j) idx(p + j) = (arma::uword)(maxP + j);
+      vec beta;
+      double rss = yy;
+      if (p + q > 0) {
+        const vec gs = g.elem(idx);
+        if (!arma::solve(beta, G.submat(idx, idx), gs, arma::solve_opts::likely_sympd + arma::solve_opts::no_approx))
+          continue;
+        if (!beta.is_finite()) continue;
+        rss = yy - arma::dot(gs, beta);
+        if (!(rss > 1e-6 * yy)) {
+          vec resid = y - X.cols(idx) * beta;
+          rss = arma::dot(resid, resid);
+        }
+      }
+      res.sigma2(p, q) = rss / (double)nobs;
+      res.ar[p][q] = p > 0 ? vec(beta.head(p)) : vec();
+      res.ma[p][q] = q > 0 ? vec(beta.tail(q)) : vec();
+    }
+  }
+  res.ok = true;
+  return res;
+}
+
 } // namespace tf

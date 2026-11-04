@@ -10,7 +10,10 @@ glue_names <- c(infoN = "info_n", convergenceFlag = "convergence_flag",
                 preferLogs = "prefer_logs", scoreLevels = "score_levels",
                 scoreLog = "score_log", geometricMean = "geometric_mean",
                 roundsRun = "rounds_run", criticalValuesUsed = "critical_values_used",
-                unitRootsDifferenced = "unit_roots_differenced")
+                unitRootsDifferenced = "unit_roots_differenced",
+                armaIdentification = "arma_identification", maxOrder = "max_order",
+                hrOrders = "hr_orders", scoreWhiteNoise = "score_white_noise",
+                scoreArma = "score_arma")
 snake_names <- function(x) {
   hit <- names(x) %in% names(glue_names)
   names(x)[hit] <- glue_names[names(x)[hit]]
@@ -269,15 +272,45 @@ add_boxcox_line <- function(table, lambda) {
 # is returned unchanged. `code`/the digits-appended form stay the one used
 # internally (model_ets()'s own `model` argument, ETSType parsing) -- this
 # only affects what gets printed/shown in the "Model:" line.
-ets_display_label <- function(code, periods = NULL) {
+ets_display_label <- function(code, periods = NULL, arma = c(0L, 0L)) {
   code <- as.character(code)
+  arma_part <- if (sum(arma) > 0) sprintf(" + ARMA(%d,%d)", arma[1], arma[2]) else ""
   letters2 <- substr(code, 1, 2)
-  if (nchar(code) < 2L || toupper(substr(letters2, 2, 2)) != "A") return(code)
+  if (nchar(code) < 2L || toupper(substr(letters2, 2, 2)) != "A") return(paste0(code, arma_part))
   if (is.null(periods) || length(periods) == 0L) {
     digits <- sub("^..", "", code)
     periods <- if (nzchar(digits)) as.integer(digits) else 12L
   }
-  paste0(letters2, "[", paste(periods, collapse = ","), "]")
+  paste0(letters2, "[", paste(periods, collapse = ","), "]", arma_part)
+}
+
+# ets()'s `arma`: NULL (white-noise errors), the orders c(p, q) or "auto".
+# Returns list(auto = , orders = c(p = , q = )) (orders 0, 0 for "auto").
+resolve_arma <- function(arma) {
+  if (is.null(arma)) arma <- c(0, 0)
+  if (identical(arma, "auto")) return(list(auto = TRUE, orders = c(p = 0L, q = 0L)))
+  if (!is.numeric(arma) || length(arma) != 2L || anyNA(arma) || any(arma < 0) ||
+      any(arma != round(arma))) {
+    stop("arma must be NULL, \"auto\" or c(p, q), two non-negative whole numbers")
+  }
+  list(auto = FALSE, orders = c(p = as.integer(arma[1]), q = as.integer(arma[2])))
+}
+
+# ets()'s `arma_max`: the largest p and q tried by arma = "auto". NULL:
+# min(max(2, s - 4), 6), s the smallest seasonal period; 5 without
+# seasonality (the C++ default, computed here because a non-seasonal code
+# doesn't carry the series' period).
+resolve_arma_max <- function(arma_max, seasonal_periods) {
+  if (is.null(arma_max)) {
+    per <- seasonal_periods[!is.na(seasonal_periods) & seasonal_periods > 1]
+    if (!length(per)) return(5L)
+    return(as.integer(min(max(2L, as.integer(min(per)) - 4L), 6L)))
+  }
+  if (!is.numeric(arma_max) || length(arma_max) != 1L || is.na(arma_max) || arma_max < 0 ||
+      arma_max != round(arma_max)) {
+    stop("arma_max must be NULL or a non-negative whole number")
+  }
+  as.integer(arma_max)
 }
 
 # Same Nx1-matrix -> plain vector cleanup as new_tsengine_fit(), for the
@@ -287,6 +320,7 @@ ets_display_label <- function(code, periods = NULL) {
 # `covpar` stay matrices.
 new_tsengine_ets <- function(res) {
   res <- snake_names(res)
+  if (!is.null(res$arma_identification)) res$arma_identification <- snake_names(res$arma_identification)
   for (nm in c("e", "py", "stdpy", "par", "y0")) res[[nm]] <- as.vector(res[[nm]])
   # comp's column names come from C++ (one seasonal column per period with
   # several periods); no comp at all when it wasn't computed (fast mode).
