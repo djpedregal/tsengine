@@ -371,3 +371,23 @@ test_that("the analytic gradient of the exact likelihood matches finite differen
   fn <- model_tf(y, model = air, h = 12, analytic_gradient = FALSE)
   expect_equal(fa$par, fn$par, tolerance = 1e-6)
 })
+
+test_that("EML fits report the exact likelihood's criteria (stats::arima's log-likelihood)", {
+  y <- log(as.numeric(box_jenkins_airpas))
+  mod <- "(1+p1*B)(1+p2*B12)/(1-B)(1-B12)"
+  fit <- model_tf(y, model = mod, outlier = 0, h = NULL)
+  a <- stats::arima(y, order = c(0, 1, 1), seasonal = list(order = c(0, 1, 1), period = 12), method = "ML")
+  expect_equal(fit$info_n, a$nobs)                                  # the differenced sample
+  ll <- as.numeric(sub("^Log-likelihood: +", "", grep("^Log-likelihood:", strsplit(fit$table, "\n")[[1]], value = TRUE)))
+  expect_equal(ll, a$loglik, tolerance = 1e-4)
+  # AIC per observation: -2 log L / N - log(2 pi) - 1 + 2k / N
+  expect_equal(fit$AIC, -2 * a$loglik / a$nobs - log(2 * pi) - 1 + 2 * 2 / a$nobs, tolerance = 1e-4)
+  # a CML fit keeps the conditional residuals' criteria
+  fc <- model_tf(y, model = mod, method = "CML", outlier = 0, h = NULL)
+  expect_match(fc$table, "Estimation method: conditional", fixed = TRUE)
+  expect_equal(fc$AIC, log(mean(fc$e[is.finite(fc$e)]^2)) + 2 * 2 / fc$info_n, tolerance = 1e-8)
+  # on a common trailing window, without refitting
+  fw <- model_tf(y, model = mod, outlier = 0, h = NULL, info_criterion_ref_n = 100)
+  expect_equal(fw$info_n, 100)
+  expect_equal(fw$par, fit$par)
+})

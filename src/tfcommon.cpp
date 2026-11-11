@@ -10,6 +10,81 @@
 
 namespace tf {
 
+namespace {
+
+// s + e = a + b exactly
+inline void twoSum(double a, double b, double &s, double &e) {
+  s = a + b;
+  const double z = s - a;
+  e = (a - (s - z)) + (b - z);
+}
+// the same when |a| >= |b|
+inline void quickTwoSum(double a, double b, double &s, double &e) {
+  s = a + b;
+  e = b - (s - a);
+}
+// a = hi + lo, each with at most 26 significant bits
+inline void splitDouble(double a, double &hi, double &lo) {
+  const double c = 134217729.0 * a; // 2^27 + 1
+  hi = c - (c - a);
+  lo = a - hi;
+}
+// p + e = a * b exactly
+inline void twoProd(double a, double b, double &p, double &e) {
+  p = a * b;
+  double ah, al, bh, bl;
+  splitDouble(a, ah, al);
+  splitDouble(b, bh, bl);
+  e = ((ah * bh - p) + ah * bl + al * bh) + al * bl;
+}
+
+} // namespace
+
+DoubleDouble operator+(const DoubleDouble &a, const DoubleDouble &b) {
+  double s, e, t, f;
+  twoSum(a.hi, b.hi, s, e);
+  twoSum(a.lo, b.lo, t, f);
+  e += t;
+  quickTwoSum(s, e, s, e);
+  e += f;
+  DoubleDouble r;
+  quickTwoSum(s, e, r.hi, r.lo);
+  return r;
+}
+
+DoubleDouble operator-(const DoubleDouble &a) {
+  DoubleDouble r;
+  r.hi = -a.hi;
+  r.lo = -a.lo;
+  return r;
+}
+
+DoubleDouble operator*(const DoubleDouble &a, const DoubleDouble &b) {
+  double p, e;
+  twoProd(a.hi, b.hi, p, e);
+  e += a.hi * b.lo + a.lo * b.hi;
+  DoubleDouble r;
+  quickTwoSum(p, e, r.hi, r.lo);
+  return r;
+}
+
+Poly convProductAccurate(const std::vector<Poly> &factors) {
+  std::vector<DoubleDouble> acc{DoubleDouble(1.0)};
+  for (const Poly &f : factors) {
+    if (f.n_elem == 0) continue;
+    std::vector<DoubleDouble> r(acc.size() + f.n_elem - 1);
+    for (size_t i = 0; i < acc.size(); ++i) {
+      if (acc[i].hi == 0.0 && acc[i].lo == 0.0) continue;
+      for (arma::uword j = 0; j < f.n_elem; ++j)
+        if (f(j) != 0.0) r[i + j] = r[i + j] + acc[i] * DoubleDouble(f(j));
+    }
+    acc.swap(r);
+  }
+  Poly out(acc.size());
+  for (size_t k = 0; k < acc.size(); ++k) out(k) = acc[k].value();
+  return out;
+}
+
 Poly deconv(const Poly &a, const Poly &b) {
   arma::uword na = a.n_elem, nb = b.n_elem;
   if (nb > na) return Poly({0.0});

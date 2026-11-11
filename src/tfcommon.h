@@ -25,6 +25,30 @@ using Poly = arma::vec;
 // noise denominator).
 Poly deconv(const Poly &a, const Poly &b);
 
+// Double-double arithmetic: a value hi + lo carried to about 32
+// significant digits by error-free transformations (Dekker's split, no
+// fused multiply-add needed), hi the value rounded to double. For
+// polynomial products that cancel heavily: the factors 1-2cos(l)B+B^2 of
+// nearby frequencies multiply out to intermediate coefficients orders of
+// magnitude above the result's, and in plain double the result inherited
+// their rounding (errors ~1e-6 with 21 hourly cycles, depending on the
+// order of the factors).
+struct DoubleDouble {
+  double hi = 0.0, lo = 0.0;
+  DoubleDouble() = default;
+  DoubleDouble(double v) : hi(v) {}
+  double value() const { return hi; }
+};
+DoubleDouble operator+(const DoubleDouble &a, const DoubleDouble &b);
+DoubleDouble operator-(const DoubleDouble &a);
+DoubleDouble operator*(const DoubleDouble &a, const DoubleDouble &b);
+
+// The product of the polynomials in `factors`, accumulated in
+// double-double and rounded once: every coefficient correct to about its
+// own rounding, whatever the order of the factors ({1} for none). Zero
+// coefficients are skipped (sparse seasonal factors cost their nonzeros).
+Poly convProductAccurate(const std::vector<Poly> &factors);
+
 // Whether some root z of p(0) z^n + p(1) z^(n-1) + ... + p(n) (arma::roots'
 // coefficient order) is near the unit circle on the scale of p's own lags:
 // |z|^e > threshold, with e the gcd g of the lags of p's nonzero

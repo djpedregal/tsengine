@@ -110,7 +110,16 @@
 #'       the noise model and, if \code{u} has \code{k} columns, elements
 #'       \code{2..k+1} are the transfer functions of each input (named
 #'       free parameters such as \code{a1} are estimated, bare numbers are
-#'       fixed coefficients). A coefficient may also be any expression of
+#'       fixed coefficients). A factor of the noise denominator with only
+#'       numbers and every root on the unit circle is a difference: the
+#'       series is differenced by it, in the exact likelihood and the
+#'       forecasts too. Besides \code{(1-B)} and \code{(1-B12)} this covers
+#'       e.g. \code{(1+B2)}, \code{(1-2*B+B2)} (twice \code{(1-B)}) and the
+#'       factor \eqn{1 - 2\cos(2\pi/p)B + B^2} of a cycle of any period
+#'       \eqn{p}, also not an integer, written with its value
+#'       (\code{"(1-1.7320508075688772*B+B2)"} for \eqn{p = 12}). A
+#'       numeric factor with roots off the circle is a fixed autoregressive
+#'       part. A coefficient may also be any expression of
 #'       parameters and numbers with \code{+ - * / ^}, parentheses and the
 #'       functions \code{exp}, \code{log}, \code{log10}, \code{sqrt},
 #'       \code{abs}, \code{sin}, \code{cos}, \code{tan}, \code{atan},
@@ -143,8 +152,11 @@
 #'   followed by \code{+ inputs}, \code{+ constant} and \code{+ outliers}
 #'   when the model has them; the full strings are in the \code{model}
 #'   component.
-#' @param h Forecast horizon, a number of steps (default \code{12}), or
-#'   \code{NULL} for no forecasts. When \code{u} has rows beyond
+#' @param h Forecast horizon, a number of steps, or \code{NULL} for no
+#'   forecasts. By default the smallest seasonal period (of
+#'   \code{seasonal_periods}, or of \code{y}'s dates when it is not given;
+#'   e.g. 12 for monthly data, 24 for hourly data), or 6 without
+#'   seasonality. When \code{u} has rows beyond
 #'   \code{length(y)}, those rows are the future inputs and the horizon is
 #'   their number (a smaller \code{h} uses only the first \code{h} of them;
 #'   a larger one is an error). When \code{u} has exactly
@@ -351,10 +363,16 @@
 #'       dummy columns.}
 #'     \item{model}{Final model strings, including any constant and outlier
 #'       terms.}
-#'     \item{AIC, AICc, SBC, HQC, obj}{Information criteria and the
-#'       optimized objective value.}
+#'     \item{AIC, AICc, SBC, HQC, obj}{Information criteria (per
+#'       observation) and the optimized objective value. With
+#'       \code{method = "EML"} the criteria, the log-likelihood and the
+#'       residual variance of the table come from the exact likelihood (its
+#'       one-step prediction errors and their variances; without missing
+#'       values the log-likelihood is the one \code{stats::arima} reports),
+#'       otherwise from the conditional residuals.}
 #'     \item{info_n}{Sample size the information criteria were computed
-#'       from (the number of residuals; it depends on the differencing, so
+#'       from (the number of residuals or prediction errors, missing
+#'       observations left out; it depends on the differencing, so
 #'       criteria of models with different differencing orders are not
 #'       directly comparable).}
 #'     \item{convergence, convergence_flag}{Optimizer stopping reason.}
@@ -398,7 +416,7 @@
 #' }
 #'
 #' @export
-tf <- function(y, u = NULL, model = NULL, h = 12,
+tf <- function(y, u = NULL, model = NULL, h = default_horizon(seasonal_periods),
                method = c("EML", "CML", "NONE"),
                outlier = 0,
                par0 = NULL,

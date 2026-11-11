@@ -7,3 +7,4 @@
 ^.*\.dat$
 ^tools$
 ^\.[a-z]+$
+^\.claude$

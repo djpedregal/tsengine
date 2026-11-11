@@ -353,6 +353,7 @@ struct ObjContext {
   const Poly *diffOp;
   const mat *inicondU;
   bool analytic; // TFCallArgs::analyticGradient
+  const arma::uvec *constCode = nullptr; // qnpp's constPar codes (1: fixed), if any
 };
 
 double objFunImpl(vec &x, void *inputs) {
@@ -363,23 +364,46 @@ double objFunImpl(vec &x, void *inputs) {
 vec gradFunImpl(vec &x, void *inputs, double /*obj0*/, int &nFuns) {
   auto *c = (ObjContext *)inputs;
   if (c->analytic && c->inicondU->is_empty()) {
-    nFuns += 2; // about the cost of two evaluations
-    if (c->back == 0) return auxTFgradCML(x, *c->y, *c->u, *c->spec, *c->nans, *c->diffOp).grad;
-    if (c->back < 0) return auxTFgradEML(x, *c->y, *c->u, *c->spec, *c->nans, c->ini, *c->diffOp, false).grad;
+    if (c->back == 0) {
+      nFuns += 2; // about the cost of two evaluations
+      return auxTFgradCML(x, *c->y, *c->u, *c->spec, *c->nans, *c->diffOp).grad;
+    }
+    // (the square-root and factored exact likelihoods have no analytic
+    // gradient: central differences below)
+    if (c->back < 0 && !c->spec->squareRootExact && !c->spec->factoredNoise) {
+      nFuns += 2;
+      return auxTFgradEML(x, *c->y, *c->u, *c->spec, *c->nans, c->ini, *c->diffOp, false).grad;
+    }
   }
+  // The square-root path's differences count as one analytic gradient
+  // (2): trustRegion adds the cumulative count after every gradient (see
+  // the known issue in qnpp), so 2*n per gradient stopped those fits at
+  // "max function evaluations" after ~40 gradients for 13 parameters.
+  const bool sqrtPath = c->back < 0 && (c->spec->squareRootExact || c->spec->factoredNoise);
   arma::uword n = x.n_elem;
-  vec g(n);
+  vec g(n, arma::fill::zeros);
+  // The factored likelihood with a stationary AR part (factoredExact()'s
+  // Ansley term) carries rounding noise of up to ~1e-3 where z almost
+  // determines the first values (many clustered cycles): a larger step there
+  double rel = 1e-6;
+  if (c->back < 0 && c->spec->factoredNoise) {
+    FactoredNoise fn;
+    if (c->spec->factoredNoise(x, fn) && fn.ar.n_elem > 1) rel = 1e-4;
+  }
   for (arma::uword i = 0; i < n; ++i) {
-    double h = std::max(1e-6, 1e-6 * std::fabs(x(i)));
+    // a fixed parameter's gradient is zeroed by the optimizer anyway
+    if (c->constCode && i < c->constCode->n_elem && (*c->constCode)(i) == 1) continue;
+    double h = std::max(rel, rel * std::fabs(x(i)));
     double xi = x(i);
     x(i) = xi + h;
     double fp = objFunImpl(x, inputs);
     x(i) = xi - h;
     double fm = objFunImpl(x, inputs);
     x(i) = xi;
-    nFuns += 2;
+    if (!sqrtPath) nFuns += 2;
     g(i) = (fp - fm) / (2 * h);
   }
+  if (sqrtPath) nFuns += 2;
   return g;
 }
 
@@ -534,6 +558,9 @@ TFResult modelTF0(const TFCallArgs &argsIn) {
   vec outlierVec = fullOutlier(args.outlier);
 
   ModelSpec spec = parseModel(model);
+  spec.invertibilityWeight = args.invertibilityWeight;
+  spec.squareRootExact = args.squareRootExact;
+  spec.factoredNoise = args.factoredNoise;
   int npar = spec.nPar();
 
   bool par0WasEmpty = args.par0.is_empty();
@@ -637,7 +664,7 @@ TFResult modelTF0(const TFCallArgs &argsIn) {
     mat emlHess0;
     if (back != -1) {
       method = (back == 0) ? "conditional" : "exact";
-      ObjContext ctx{&spec, &y, &u, 0, &nans, 0, &spec.diffOperator, &emptyIcond, args.analyticGradient};
+      ObjContext ctx{&spec, &y, &u, 0, &nans, 0, &spec.diffOperator, &emptyIcond, args.analyticGradient, &constCode};
       mat cmlHess;
       obj = runOptimizer(args.optimizer, ctx, par, iH, convFlag, grad, constCode, constBounds, mat(), &cmlHess);
       const double M = (double)ly - (double)spec.diffOperator.n_elem + 1.0;
@@ -654,10 +681,30 @@ TFResult modelTF0(const TFCallArgs &argsIn) {
       int ini;
       if (polysAt[0].first.n_elem == 1) ini = (int)polysAt[0].second.n_elem - (int)spec.diffOperator.n_elem;
       else ini = (int)ly - (int)spec.diffOperator.n_elem + 1;
-      ObjContext ctx{&spec, &y, &u, -1, &nans, ini, &spec.diffOperator, &emptyIcond, args.analyticGradient};
+      ObjContext ctx{&spec, &y, &u, -1, &nans, ini, &spec.diffOperator, &emptyIcond, args.analyticGradient, &constCode};
       par = par0;
+      // ModelTFOptions::squareRootExact: Durbin-Levinson (analytic gradient)
+      // while it agrees with the square-root factorization, checked where
+      // the stage starts and where it ends; from a point where it doesn't,
+      // the square-root objective, from there on.
+      auto levinsonOk = [&](const vec &xx) {
+        spec.squareRootExact = false;
+        double a = auxTFfun(xx, y, u, spec, -1, nans, ini, spec.diffOperator, emptyIcond).obj;
+        spec.squareRootExact = true;
+        double b = auxTFfun(xx, y, u, spec, -1, nans, ini, spec.diffOperator, emptyIcond).obj;
+        spec.squareRootExact = false;
+        return exactObjectivesAgree(a, b);
+      };
+      // (not with the factored form, which takes precedence over both)
+      const bool switchable = args.squareRootExact && !spec.factoredNoise;
+      if (switchable) spec.squareRootExact = !levinsonOk(par);
       obj = runOptimizer(args.optimizer, ctx, par, iH, convFlag, grad, constCode, constBounds,
                          emlHess0.is_empty() ? args.exactHess0 : emlHess0, &lastHess);
+      if (switchable && !spec.squareRootExact && !levinsonOk(par)) {
+        spec.squareRootExact = true;
+        mat h0 = lastHess;
+        obj = runOptimizer(args.optimizer, ctx, par, iH, convFlag, grad, constCode, constBounds, h0, &lastHess);
+      }
       if (args.out3) iH = observedInverseHessian(ctx, par, constCode, iH);
     }
     if (!args.out3) iH = mat(npar, npar, arma::fill::value(arma::datum::nan));
@@ -677,7 +724,108 @@ TFResult modelTF0(const TFCallArgs &argsIn) {
   }
   vec y0 = interpolateGaps(y, u, evaluatePolys(spec, par), nans);
 
-  arma::uvec finiteE = arma::find_finite(e);
+  // The criteria's terms: the conditional residuals e, or with the exact
+  // method (or TFCallArgs::exactCriteria) the exact likelihood's prediction
+  // errors and their variances D (see ModelTFOptions::exactCriteria), the
+  // terms at missing observations left out.
+  vec critE = e, critD;
+  // With the factored form (ModelTFOptions::factoredNoise) the window's
+  // totals come from prefix totals instead: the prediction-error
+  // decomposition is sequential, so the terms of a window are the whole's
+  // minus the head's, and a run of missing observations' terms is the
+  // difference of two more prefixes.
+  bool factoredCrit = false;
+  double fcS = 0.0, fcLd = 0.0, fcN = 0.0;
+  if ((method == "exact" || args.exactCriteria) && spec.factoredNoise) {
+    FactoredNoise fn;
+    if (spec.factoredNoise(par, fn)) {
+      const vec nser = noiseSeries(y0, u, evaluatePolys(spec, par));
+      const arma::uword q = spec.diffOperator.n_elem - 1;
+      FactoredExactOut full = factoredExact(nser, fn);
+      if (full.ok && full.M + q == ly) {
+        const arma::uword M = full.M;
+        std::vector<bool> gapTerm(M, false);
+        for (auto &gap : nans)
+          for (arma::uword i : gap)
+            if (i >= q && i - q < M) gapTerm[i - q] = true;
+        arma::uword nFinite = 0;
+        for (bool g : gapTerm) nFinite += g ? 0 : 1;
+        arma::uword start = 0; // the window: the last infoCriterionRefN finite terms
+        if (args.infoCriterionRefN > 0 && (arma::uword)args.infoCriterionRefN < nFinite) {
+          arma::uword cnt = 0;
+          start = M;
+          while (start > 0 && cnt < (arma::uword)args.infoCriterionRefN) {
+            --start;
+            if (!gapTerm[start]) ++cnt;
+          }
+        }
+        bool ok = true;
+        auto prefixTotals = [&](arma::uword k, double &S, double &ld) {
+          if (k == 0) {
+            S = ld = 0.0;
+          } else if (k == M) {
+            S = full.S;
+            ld = full.logdet;
+          } else {
+            FactoredExactOut p = factoredExact(nser, fn, 0, k);
+            ok = ok && p.ok;
+            S = p.S;
+            ld = p.logdet;
+          }
+        };
+        double S1, L1, S0, L0;
+        prefixTotals(M, S1, L1);
+        prefixTotals(start, S0, L0);
+        fcS = S1 - S0;
+        fcLd = L1 - L0;
+        fcN = 0.0;
+        for (arma::uword t = start; t < M; ++t) fcN += gapTerm[t] ? 0.0 : 1.0;
+        for (arma::uword t = start; t < M && ok;) {
+          if (!gapTerm[t]) {
+            ++t;
+            continue;
+          }
+          arma::uword b = t;
+          while (b + 1 < M && gapTerm[b + 1]) ++b;
+          double Sb, Lb, Sa, La;
+          prefixTotals(b + 1, Sb, Lb);
+          prefixTotals(t, Sa, La);
+          fcS -= Sb - Sa;
+          fcLd -= Lb - La;
+          t = b + 1;
+        }
+        factoredCrit = ok && fcN > 0 && std::isfinite(fcS) && std::isfinite(fcLd) && fcS > 0;
+      }
+    }
+  }
+  if ((method == "exact" || args.exactCriteria) && !factoredCrit) {
+    const Poly &diffOp = spec.diffOperator;
+    auto polysAt = evaluatePolys(spec, par);
+    int ini = polysAt[0].first.n_elem == 1 ? (int)polysAt[0].second.n_elem - (int)diffOp.n_elem
+                                           : (int)ly - (int)diffOp.n_elem + 1;
+    // Durbin-Levinson unless it disagrees with the square-root factorization
+    // (as for the estimation, ModelTFOptions::squareRootExact)
+    spec.squareRootExact = false;
+    AuxOut ex = auxTFfun(par, y, u, spec, -1, nans, ini, diffOp, emptyIcond);
+    if (args.squareRootExact) {
+      spec.squareRootExact = true;
+      AuxOut sq = auxTFfun(par, y, u, spec, -1, nans, ini, diffOp, emptyIcond);
+      if (!sq.D.is_empty() && !exactObjectivesAgree(ex.obj, sq.obj)) ex = sq;
+    }
+    spec.squareRootExact = args.squareRootExact;
+    if (!ex.D.is_empty() && ex.D.n_elem == ex.e.n_elem) {
+      critE = ex.e;
+      critD = ex.D;
+      const arma::uword off = diffOp.n_elem - 1;
+      for (auto &gap : nans)
+        for (arma::uword i : gap)
+          if (i >= off && i - off < critE.n_elem) critE(i - off) = arma::datum::nan;
+      critE.elem(arma::find(critD <= 0)).fill(arma::datum::nan);
+    }
+  }
+  vec innovations;
+  if (!critD.is_empty()) innovations = critE / arma::sqrt(critD);
+  arma::uvec finiteE = arma::find_finite(critE);
   // Optionally trim to a caller-supplied common sample size so that
   // AIC/AICc/SBC/HQC are comparable across separately-fitted models with
   // different differencing orders (see TFCallArgs::infoCriterionRefN) --
@@ -685,30 +833,55 @@ TFResult modelTF0(const TFCallArgs &argsIn) {
   // every candidate model's residual series has in common.
   if (args.infoCriterionRefN > 0 && (arma::uword)args.infoCriterionRefN < finiteE.n_elem)
     finiteE = finiteE.tail((arma::uword)args.infoCriterionRefN);
-  double Nnan = (double)finiteE.n_elem;
-  double SIGMA = Nnan > 0 ? arma::dot(e.elem(finiteE), e.elem(finiteE)) / Nnan : arma::datum::nan;
-  double ldsigma = std::log(SIGMA);
-  double AIC = ldsigma + 2.0 * npar / Nnan;
+  double Nnan = factoredCrit ? fcN : (double)finiteE.n_elem;
+  double SIGMA, ldsigma;
+  if (factoredCrit) {
+    SIGMA = fcS / Nnan;
+    ldsigma = std::log(SIGMA) + fcLd / Nnan;
+  } else if (critD.is_empty()) {
+    SIGMA = Nnan > 0 ? arma::dot(critE.elem(finiteE), critE.elem(finiteE)) / Nnan : arma::datum::nan;
+    ldsigma = std::log(SIGMA);
+  } else {
+    // sigma2 concentrated over the window; ldsigma = -2 log L / N - log(2 pi) - 1
+    vec ew = critE.elem(finiteE), Dw = critD.elem(finiteE);
+    SIGMA = Nnan > 0 ? arma::sum(ew % ew / Dw) / Nnan : arma::datum::nan;
+    ldsigma = std::log(SIGMA) + (Nnan > 0 ? arma::mean(arma::log(Dw)) : 0.0);
+  }
+  // parameters counted by the criteria (TFCallArgs::criterionExtraParams:
+  // only when estimating, npar being 0 otherwise)
+  const double kc = npar + (npar > 0 ? args.criterionExtraParams : 0);
+  double AIC = ldsigma + 2.0 * kc / Nnan;
   // AICc (Hurvich & Tsai 1989): the standard finite-sample correction is
   // AICc_full = AIC_full + 2k(k+1)/(N-k-1) for the usual (non-per-
   // observation) AIC_full = -2logL+2k. This codebase's `AIC` above is
   // per-observation (AIC_full/N, with the -2logL/N constant term dropped
   // -- same convention as SBC/HQC below), so the matching per-observation
   // AICc is that same correction divided through by N as well.
-  double AICc = AIC + 2.0 * npar * (npar + 1) / (Nnan * (Nnan - npar - 1));
-  double SBC = ldsigma + npar * std::log(Nnan) / Nnan;
-  double HQC = ldsigma + 2.0 * npar * std::log(std::log(Nnan)) / Nnan;
+  double AICc = AIC + 2.0 * kc * (kc + 1) / (Nnan * (Nnan - kc - 1));
+  double SBC = ldsigma + kc * std::log(Nnan) / Nnan;
+  double HQC = ldsigma + 2.0 * kc * std::log(std::log(Nnan)) / Nnan;
   double yvar = nancov(y);
   double R2 = 1.0 - SIGMA / yvar;
   double R2c = 1.0 - (Nnan - 1.0) / (Nnan - npar) * (1.0 - R2);
-  // Gaussian log-likelihood implied by the final residual variance SIGMA
-  // -- the same SIGMA that AIC/SBC/HQC above are already built from (the
-  // reported residuals are always recomputed via the conditional-ML form
-  // regardless of which method estimated `par`).
+  // Gaussian log-likelihood -- the same ldsigma that AIC/SBC/HQC above are
+  // built from: the conditional residuals' variance, or the exact
+  // likelihood's terms (the reported residuals e are always the
+  // conditional-ML form, whichever method estimated `par`).
   double logLik = -0.5 * Nnan * (std::log(2.0 * arma::datum::pi) + 1.0 + ldsigma);
 
-  if (back < 0) covpar = 2.0 * iH;
-  else covpar = 2.0 * SIGMA * iH;
+  if (back < 0) {
+    covpar = 2.0 * iH;
+  } else {
+    // the conditional fit's sigma2, also when the criteria are exact
+    double s2 = SIGMA;
+    if (!critD.is_empty() || factoredCrit) {
+      arma::uvec fe = arma::find_finite(e);
+      if (args.infoCriterionRefN > 0 && (arma::uword)args.infoCriterionRefN < fe.n_elem)
+        fe = fe.tail((arma::uword)args.infoCriterionRefN);
+      s2 = fe.n_elem > 0 ? arma::dot(e.elem(fe), e.elem(fe)) / (double)fe.n_elem : arma::datum::nan;
+    }
+    covpar = 2.0 * s2 * iH;
+  }
   if ((int)covpar.n_rows == npar)
     for (int i = 0; i < npar; ++i)
       if (isFixed(i)) {
@@ -911,6 +1084,11 @@ TFResult modelTF0(const TFCallArgs &argsIn) {
       rec.fixedPar = args.fixedPar;
       rec.fixedValues = args.fixedValues;
       rec.analyticGradient = args.analyticGradient;
+      rec.invertibilityWeight = args.invertibilityWeight;
+      rec.squareRootExact = args.squareRootExact;
+      rec.factoredNoise = args.factoredNoise;
+      rec.exactCriteria = args.exactCriteria;
+      rec.criterionExtraParams = args.criterionExtraParams;
       TFResult recRes = modelTF0(rec);
       e = recRes.e;
       par = recRes.par;
@@ -1082,8 +1260,10 @@ TFResult modelTF0(const TFCallArgs &argsIn) {
   result.HQC = HQC;
   result.obj = obj;
   result.infoN = Nnan;
+  result.innovations = innovations;
   result.table = tbl.str();
   if (reEstimated) {
+    result.innovations = recFinal.innovations;
     // The final model is the one with the outlier terms: its table (outliers
     // as parameters) and criteria. It was fitted to the gap-filled series, so
     // the missing-values count is put back into its header.
@@ -1145,7 +1325,32 @@ TFResult modelTF0(const TFCallArgs &argsIn) {
     // (e.g. a local level whose MA cancels the difference once level shifts
     // are in the model), never forget those initial conditions.
     bool exactForecast = (method == "exact");
-    if (args.nofs.isCount && Nu == 0 && !exactForecast) {
+    double sqrtSigma2 = arma::datum::nan; // the exact innovation variance (squareRootExact)
+    // With the factored form (ModelTFOptions::factoredNoise): the noise
+    // forecasts and psi weights from its sections, on the undifferenced
+    // noise (integrating the forecasts through the expanded 1/Delta would
+    // bring the lost precision back), plus the inputs' own forecasts.
+    bool factoredDone = false;
+    if (exactForecast && args.factoredNoise) {
+      FactoredNoise fn;
+      if (args.factoredNoise(finalPar, fn)) {
+        FactoredExactOut fo = factoredExact(noiseSeries(y0, u, finalPolys), fn, nfor);
+        if (fo.ok && fo.forecast.n_elem == (arma::uword)nfor && fo.forecast.is_finite()) {
+          vec pyF = fo.forecast;
+          for (int i = 0; i < Nu; ++i) {
+            vec uExt = arma::join_cols(u.col(i), nofsMat.col(i));
+            vec z = filterSignal(finalPolys[i + 1].first, finalPolys[i + 1].second, uExt);
+            pyF += z.subvec(ly, ly + nfor - 1);
+          }
+          result.py = pyF;
+          result.stdpy = arma::sqrt(fo.S / (double)fo.M * arma::cumsum(fo.psi % fo.psi));
+          factoredDone = true;
+        }
+      }
+    }
+    if (factoredDone) {
+      // done above
+    } else if (args.nofs.isCount && Nu == 0 && !exactForecast) {
       auto armax = poly2armax(finalPolys);
       result.py = parma(y0, armax.C, armax.A, (int)std::round(args.nofs.count), e);
     } else {
@@ -1169,7 +1374,17 @@ TFResult modelTF0(const TFCallArgs &argsIn) {
         arma::uword dl = diffOp.n_elem - 1;
         vec w = ee.tail(ly > dl ? ly - dl : 0);
         Poly ar = deconv(finalPolys[0].second, diffOp);
-        pee = exactArmaForecast(w, finalPolys[0].first, ar, nfor);
+        if (args.squareRootExact) {
+          // Durbin-Levinson's predictors where its likelihood agrees with
+          // the square-root factorization's (as for the estimation), the
+          // square-root ones otherwise; the innovation variance S/M either way
+          ArmaSqrtOut sq = armaExactSqrt(w, finalPolys[0].first, ar, nfor);
+          bool levinson = exactObjectivesAgree(armaExactLevinson(w, finalPolys[0].first, ar), sq.obj);
+          pee = (levinson || !sq.ok) ? exactArmaForecast(w, finalPolys[0].first, ar, nfor) : sq.forecast;
+          if (sq.ok) sqrtSigma2 = sq.S / (double)w.n_elem;
+        } else {
+          pee = exactArmaForecast(w, finalPolys[0].first, ar, nfor);
+        }
       } else {
         Poly maNumConv = arma::conv(diffOp, finalPolys[0].first);
         pee = parma(ee, maNumConv, finalPolys[0].second, nfor, e);
@@ -1178,8 +1393,10 @@ TFResult modelTF0(const TFCallArgs &argsIn) {
       vec pyall = filterSignal(Poly({1.0}), diffOp, pdy);
       result.py = pyall.subvec(ly, ly + nfor - 1);
     }
-    vec piResp = arma2tsi(finalPolys[0].second, finalPolys[0].first, nfor);
-    result.stdpy = arma::sqrt(nancov(e) * arma::cumsum(piResp % piResp));
+    if (!factoredDone) {
+      vec piResp = arma2tsi(finalPolys[0].second, finalPolys[0].first, nfor);
+      result.stdpy = arma::sqrt((std::isfinite(sqrtSigma2) ? sqrtSigma2 : nancov(e)) * arma::cumsum(piResp % piResp));
+    }
   }
 
   if (args.out2) {
@@ -1224,10 +1441,18 @@ TFResult modelTF(const vec &y, const ModelTFOptions &opts) {
   args.infoCriterionRefN = opts.infoCriterionRefN;
   args.lower = opts.lower;
   args.upper = opts.upper;
+  if (!opts.fixedPar.is_empty() && opts.par0.is_empty())
+    throw std::invalid_argument("modelTF: fixedPar needs par0 (the values to hold)");
+  args.fixedPar = opts.fixedPar;
   args.out = args.unit = opts.report;
   args.out3 = opts.covariance;
   args.conditionalFirst = opts.conditionalFirst;
   args.analyticGradient = opts.analyticGradient;
+  args.invertibilityWeight = opts.invertibilityWeight;
+  args.squareRootExact = opts.squareRootExact;
+  args.factoredNoise = opts.factoredNoise;
+  args.exactCriteria = opts.exactCriteria;
+  args.criterionExtraParams = std::max(0, opts.criterionExtraParams);
   std::string m = opts.method;
   std::transform(m.begin(), m.end(), m.begin(), ::tolower);
   if (m == "eml") args.back = -1;
@@ -1254,8 +1479,15 @@ TFResult modelTF(const vec &y, const ModelTFOptions &opts) {
   // observed Hessian.
   std::vector<std::string> names = parseModel(args.model).paramNames;
   arma::uword npar = names.size();
-  std::vector<arma::uword> fixedIdx;
+  // (the caller's fixedPar stay fixed, at their par0 values)
+  std::vector<arma::uword> fixedIdx, callerFixed;
   std::vector<double> fixedVal;
+  for (arma::uword i : opts.fixedPar)
+    if (i < npar && i < res.par.n_elem) {
+      fixedIdx.push_back(i);
+      fixedVal.push_back(res.par(i));
+      callerFixed.push_back(i);
+    }
   for (arma::uword pass = 0; pass < npar; ++pass) {
     bool added = false;
     for (arma::uword i = 0; i < npar && i < res.par.n_elem; ++i) {
@@ -1280,7 +1512,8 @@ TFResult modelTF(const vec &y, const ModelTFOptions &opts) {
     args.exactHess0 = res.hessian; // ignored unless its size matches (no outlier terms)
     res = modelTF0(args);
   }
-  for (arma::uword i : fixedIdx) res.atBound.push_back(names[i]);
+  for (arma::uword i : fixedIdx)
+    if (std::find(callerFixed.begin(), callerFixed.end(), i) == callerFixed.end()) res.atBound.push_back(names[i]);
   return res;
 }
 

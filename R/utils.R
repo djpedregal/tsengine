@@ -13,7 +13,8 @@ glue_names <- c(infoN = "info_n", convergenceFlag = "convergence_flag",
                 unitRootsDifferenced = "unit_roots_differenced",
                 armaIdentification = "arma_identification", maxOrder = "max_order",
                 hrOrders = "hr_orders", scoreWhiteNoise = "score_white_noise",
-                scoreArma = "score_arma")
+                scoreArma = "score_arma", cycleSelection = "cycle_selection",
+                pValues = "p_values", triedPValues = "tried_p_values")
 snake_names <- function(x) {
   hit <- names(x) %in% names(glue_names)
   names(x)[hit] <- glue_names[names(x)[hit]]
@@ -271,11 +272,20 @@ add_boxcox_line <- function(table, lambda) {
 # ("AA12", `periods` then NULL/empty); a non-seasonal code ("NN"/"AN"/"DN")
 # is returned unchanged. `code`/the digits-appended form stay the one used
 # internally (model_ets()'s own `model` argument, ETSType parsing) -- this
-# only affects what gets printed/shown in the "Model:" line.
+# only affects what gets printed/shown in the "Model:" line. A
+# trigonometric code ("NT"/"AT"/"DT") shows its cycle periods (`periods`) in
+# braces, in the order given, integers without decimals and the rest with
+# one: "AT{168,84,33.6}".
 ets_display_label <- function(code, periods = NULL, arma = c(0L, 0L)) {
   code <- as.character(code)
   arma_part <- if (sum(arma) > 0) sprintf(" + ARMA(%d,%d)", arma[1], arma[2]) else ""
   letters2 <- substr(code, 1, 2)
+  if (nchar(code) >= 2L && toupper(substr(letters2, 2, 2)) == "T") {
+    p <- as.numeric(periods)
+    whole <- abs(p - round(p)) <= 1e-9 * pmax(1, abs(p))
+    cyc <- ifelse(whole, sprintf("%.0f", round(p)), sprintf("%.1f", p))
+    return(paste0(letters2, "{", paste(cyc, collapse = ","), "}", arma_part))
+  }
   if (nchar(code) < 2L || toupper(substr(letters2, 2, 2)) != "A") return(paste0(code, arma_part))
   if (is.null(periods) || length(periods) == 0L) {
     digits <- sub("^..", "", code)
@@ -321,15 +331,14 @@ resolve_arma_max <- function(arma_max, seasonal_periods) {
 new_tsengine_ets <- function(res) {
   res <- snake_names(res)
   if (!is.null(res$arma_identification)) res$arma_identification <- snake_names(res$arma_identification)
+  if (!is.null(res$cycle_selection)) res$cycle_selection <- snake_names(res$cycle_selection)
+  res$cycles <- as.numeric(res$cycles)
   for (nm in c("e", "py", "stdpy", "par", "y0")) res[[nm]] <- as.vector(res[[nm]])
-  # comp's column names come from C++ (one seasonal column per period with
-  # several periods); no comp at all when it wasn't computed (fast mode).
-  if (length(res$comp) == 0L) {
-    res["comp"] <- list(NULL)
-  } else if (is.null(colnames(res$comp))) {
-    colnames(res$comp) <- c("level", "seasonal", "irregular",
-                            if (ncol(res$comp) > 3L) paste0("input", seq_len(ncol(res$comp) - 3L)))
-  }
+  # comp's column names come from C++ (level, slope, season1..K -- for a
+  # trigonometric type the sums of each period's harmonics --, irregular,
+  # inputs, as the model has them); no comp at all
+  # when it wasn't computed (fast mode).
+  if (length(res$comp) == 0L) res["comp"] <- list(NULL)
   class(res) <- "tsengine_ets"
   res
 }

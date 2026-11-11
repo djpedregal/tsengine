@@ -41,9 +41,43 @@ Poly Factor::derivative(const vec &x, int k) const {
   return p;
 }
 
+namespace {
+bool hasNonIntegerCoefficient(const Poly &p) {
+  for (double v : p)
+    if (v != std::round(v)) return true;
+  return false;
+}
+} // namespace
+
+// Numeric factors with non-integer coefficients (a trigonometric cycle's
+// 1-2cos(l)B+B^2) are multiplied first, in double-double
+// (convProductAccurate()): nearby cycles' factors cancel heavily, and
+// their plain product's errors (up to ~1e-6 relative with long hourly
+// cycles) changed the exact likelihood by hundreds. Integer factors
+// multiply exactly either way, so those models keep the plain product.
 Poly PolyExpr::evaluate(const vec &x) const {
-  Poly p({1.0});
-  for (auto &f : factors) p = arma::conv(p, f.evaluate(x));
+  std::vector<Poly> vals;
+  vals.reserve(factors.size());
+  size_t nNumeric = 0;
+  bool nonInteger = false;
+  for (auto &f : factors) {
+    vals.push_back(f.evaluate(x));
+    if (f.isNumeric()) {
+      ++nNumeric;
+      nonInteger = nonInteger || hasNonIntegerCoefficient(vals.back());
+    }
+  }
+  if (nNumeric < 2 || !nonInteger) {
+    Poly p({1.0});
+    for (auto &v : vals) p = arma::conv(p, v);
+    return p;
+  }
+  std::vector<Poly> numeric;
+  for (size_t i = 0; i < factors.size(); ++i)
+    if (factors[i].isNumeric()) numeric.push_back(vals[i]);
+  Poly p = convProductAccurate(numeric);
+  for (size_t i = 0; i < factors.size(); ++i)
+    if (!factors[i].isNumeric()) p = arma::conv(p, vals[i]);
   return p;
 }
 
@@ -558,13 +592,55 @@ PolyExpr parsePolyExprString(const std::string &raw,
   return expr;
 }
 
-// A numeric differencing operator: 1-B^k, or more generally an integer
-// polynomial with constant term 1 that exactly divides some 1-B^N (a
-// product of distinct cyclotomic polynomials, all roots on the unit
-// circle, e.g. 1+B^2 or 1+B+...+B^6) -- such a factor can never be a
-// stationary AR part, so it is differenced out like 1-B^k. N is searched
-// up to 12*degree+12, enough for any factor that divides 1-B^m for a
-// seasonal period m (m/phi(m) stays small).
+// A real polynomial with constant term 1 and every root on the unit circle,
+// e.g. the 1 - 2cos(2*pi/p)*B + B^2 of a trigonometric seasonal cycle of
+// any (also non-integer) period p, or (1-B)^2 written as one factor. Such
+// a polynomial is self-reciprocal, p_k = s*p_{n-k} with s = p_n = +-1
+// (the roots come in pairs z, 1/conj(z)); that is checked first, to
+// rounding, and rules out a stationary AR factor close to the unit circle,
+// whose last coefficient has modulus below 1. Then the roots, with a loose
+// tolerance (a double root's computed modulus is off by ~sqrt(eps)): a
+// self-reciprocal polynomial with a root off the circle has its partner
+// 1/conj(z) on the other side, so it is rejected unless that pair is
+// within 1e-4 of the circle. A factor in B^g only (seasonal) is reduced to
+// degree n/g first, as in anyRootModulusAbove().
+bool allRootsOnUnitCircle(const Poly &pIn) {
+  arma::uword n = pIn.n_elem;
+  while (n > 1 && pIn(n - 1) == 0.0) --n;
+  if (n < 2) return false;
+  const Poly p = pIn.head(n);
+  if (std::fabs(p(0) - 1.0) > 1e-9) return false;
+  const double last = p(n - 1);
+  if (std::fabs(std::fabs(last) - 1.0) > 1e-9) return false;
+  const double s = last > 0 ? 1.0 : -1.0;
+  for (arma::uword k = 0; k < n; ++k)
+    if (std::fabs(p(k) - s * p(n - 1 - k)) > 1e-9 * std::max(1.0, std::fabs(p(k)))) return false;
+  arma::uword g = 0;
+  for (arma::uword j = 1; j < n; ++j)
+    if (p(j) != 0.0) g = std::gcd(g, j);
+  if (g == 0) return false;
+  Poly q((n - 1) / g + 1);
+  for (arma::uword i = 0; i < q.n_elem; ++i) q(i) = p(i * g);
+  arma::cx_vec r;
+  if (!arma::roots(r, q)) return false;
+  for (auto &c : r)
+    if (std::fabs(std::abs(c) - 1.0) > 1e-4) return false;
+  return true;
+}
+
+// A numeric differencing operator: a polynomial with constant term 1 and
+// every root on the unit circle -- such a factor can never be a stationary
+// AR part, so it is differenced out like 1-B^k (CML filters the series by
+// it, EML takes the stationary AR part as the denominator divided by it and
+// differences the data, the forecasts integrate it back; see
+// ModelSpec::diffOperator). Fast exact paths first: 1-B^k, and an integer
+// polynomial that exactly divides some 1-B^N (a product of distinct
+// cyclotomic polynomials, e.g. 1+B^2 or 1+B+...+B^6; N searched up to
+// 12*degree+12, enough for any factor that divides 1-B^m for a seasonal
+// period m). Anything else (non-integer coefficients, as a trigonometric
+// cycle's, or repeated roots) goes through allRootsOnUnitCircle(). Until
+// 2026-11-04 only the exact paths existed: a non-integer unit-root factor
+// was taken as a non-stationary AR part, which broke EML.
 bool isDifferenceFactor(const Poly &p) {
   if (p.n_elem < 2) return false;
   if (std::fabs(p(0) - 1.0) > 1e-9) return false;
@@ -579,7 +655,7 @@ bool isDifferenceFactor(const Poly &p) {
   std::vector<long long> c(p.n_elem);
   for (arma::uword k = 0; k < p.n_elem; ++k) {
     double r = std::round(p(k));
-    if (std::fabs(p(k) - r) > 1e-9) return false;
+    if (std::fabs(p(k) - r) > 1e-9) return allRootsOnUnitCircle(p);
     c[k] = (long long)r;
   }
   while (c.size() > 1 && c.back() == 0) c.pop_back();
@@ -602,7 +678,9 @@ bool isDifferenceFactor(const Poly &p) {
     }
     if (exact) return true;
   }
-  return false;
+  // not a divisor of any 1-B^N: still a differencing operator if it has
+  // repeated unit roots, e.g. (1-B)^2 = 1-2B+B^2 written as one factor
+  return allRootsOnUnitCircle(p);
 }
 
 bool anyFactorUnitRoot(const PolyExpr &expr, const vec &par, double lagScale, double threshold) {
@@ -643,15 +721,17 @@ ModelSpec parseModel(const std::vector<std::string> &model) {
     spec.components.push_back(std::move(comp));
   }
 
-  Poly diffOp({1.0});
+  // (in double-double, as PolyExpr::evaluate() multiplies numeric factors:
+  // the same factors give the same bits, so deconv() by it is exact)
+  std::vector<Poly> diffFactors;
   if (!spec.components.empty()) {
     for (auto &f : spec.components[0].denominator.factors) {
       if (!f.isNumeric()) continue;
       Poly p = f.evaluate(vec());
-      if (isDifferenceFactor(p)) diffOp = arma::conv(diffOp, p);
+      if (isDifferenceFactor(p)) diffFactors.push_back(p);
     }
   }
-  spec.diffOperator = diffOp;
+  spec.diffOperator = convProductAccurate(diffFactors);
   return spec;
 }
 

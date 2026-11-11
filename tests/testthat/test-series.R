@@ -17,7 +17,7 @@ test_that("the seasonal period is inferred from the spacing of the dates", {
 })
 
 test_that("y with dates (ts, zoo, xts, data frame, tibble, tsibble) fits like a numeric y", {
-  ref <- ets(ly, model = "AA12", bounds = "none", boxcox = "none")
+  ref <- ets(ly, model = "AA", bounds = "none", boxcox = "none")
   check <- function(y) {
     f <- ets(y, model = "AA", bounds = "none", boxcox = "none")
     expect_equal(f$par, ref$par, tolerance = 1e-8)
@@ -34,6 +34,29 @@ test_that("y with dates (ts, zoo, xts, data frame, tibble, tsibble) fits like a 
   check(tibble::tibble(date = months, value = ly))
   skip_if_not_installed("tsibble")
   check(tsibble::tsibble(month = tsibble::yearmonth(months), value = ly, index = month))
+})
+
+test_that("the default horizon is the smallest seasonal period, or 6 without seasonality", {
+  expect_identical(default_horizon(NULL), 6L)
+  expect_identical(default_horizon(integer(0)), 6L)
+  expect_identical(default_horizon(1L), 6L)
+  expect_identical(default_horizon(c(168, 24)), 24L)
+  expect_identical(default_horizon(52.18), 52L)
+  # tf: from seasonal_periods or y's dates
+  expect_length(tf(ts(ly, frequency = 12), model = airline)$py, 12)
+  expect_equal(NROW(tf(data.frame(date = months, value = ly), model = airline)$py), 12)
+  expect_length(tf(ly, model = airline, seasonal_periods = 12)$py, 12)
+  expect_length(tf(as.numeric(Nile), model = "(1+a1*B)/(1-B)")$py, 6)
+  expect_length(tf(Nile, model = "(1+a1*B)/(1-B)")$py, 6)            # annual ts
+  expect_length(tf(Nile, model = "(1+a1*B)/(1-B)", h = 3)$py, 3)
+  # ets: also the period of a seasonal type given without periods (12)
+  expect_length(ets(ly, model = "AA", boxcox = "none")$py, 12)
+  expect_length(ets(ly, model = "NN", boxcox = "none")$py, 6)
+  expect_length(ets(ly, model = "AA", seasonal_periods = 4, boxcox = "none")$py, 4)
+  expect_length(ets(ly, model = "NA", seasonal_periods = c(12, 4), boxcox = "none")$py, 4)
+  expect_length(ets(Nile, boxcox = "none")$py, 6)
+  # future inputs still set the horizon
+  expect_length(ets(ly, u = c(rnorm(144), rnorm(3)), model = c("NN", "(w0)"), boxcox = "none")$py, 3)
 })
 
 test_that("tf takes the seasonal period from y's dates in automatic mode", {
@@ -71,7 +94,7 @@ test_that("extra rows of u are the future inputs and set the horizon", {
   expect_error(tf(y, u = xna, model = model), "must not contain NA")
 
   # same with ets, and with u given as a data frame with dates
-  fe <- ets(y, u = x, model = c("AA12", "(w0)"), boxcox = "none")
+  fe <- ets(y, u = x, model = c("AA", "(w0)"), boxcox = "none")
   expect_length(fe$py, 6)
   fd <- ets(data.frame(date = months, y = y),
             u = data.frame(date = seq(months[1], by = "month", length.out = n + 6), x = x),

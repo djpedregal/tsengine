@@ -114,7 +114,689 @@ double invertibilityPenalty(const ModelSpec &spec, const vec &x, double kappa, v
 // above any likelihood difference.
 double invertibilityKappa(arma::uword M) { return 100.0 * (double)M; }
 
+using cx = std::complex<double>;
+
+// factoredExact(): prefixes of up to this many terms directly (see there)
+const arma::uword kFactoredDirectPrefix = 8;
+
+// e^z - 1 for complex z, accurate next to 0 (z = a + ib):
+// expm1(a) cos b - 2 sin^2(b/2) + i e^a sin b
+cx cexpm1(cx z) {
+  const double a = z.real(), b = z.imag();
+  const double s = std::sin(0.5 * b);
+  return cx(std::expm1(a) * std::cos(b) - 2.0 * s * s, std::exp(a) * std::sin(b));
+}
+
+// A factor of the cascade: its polynomial (constant term 1) and the inverse
+// root it is paired by (a quadratic's member with positive imaginary part).
+struct CascadeFactor {
+  Poly poly;
+  cx root;
+  bool ar = false; // a stationary AR factor (denominator side)
+};
+
+// One section delta(B)/theta(B) of the cascade (same degree r, delta_0 =
+// theta_0 = 1); kind: 0 delta without AR factors, 1 only AR factors, 2 both.
+struct Section {
+  Poly del, the;
+  int kind = 0;
+};
+
+// Inverse roots of c(B) = 1 + c_1 B + ... + c_k B^k (trailing zeros
+// dropped): the roots of z^k + c_1 z^(k-1) + ... + c_k.
+arma::cx_vec inverseRoots(const Poly &c) {
+  arma::uword k = c.n_elem;
+  while (k > 1 && c(k - 1) == 0.0) --k;
+  if (k <= 1) return arma::cx_vec();
+  return arma::roots(vec(c.head(k)));
+}
+
+// Real inverse roots -> factors 1 - r B, conjugate pairs -> 1 - 2 Re(r) B +
+// |r|^2 B^2 (by the member with positive imaginary part; an imaginary part
+// below 1e-12 |r| is rounding of a real root).
+std::vector<CascadeFactor> groupFactors(const arma::cx_vec &r) {
+  std::vector<CascadeFactor> f;
+  for (arma::uword k = 0; k < r.n_elem; ++k) {
+    const cx z = r(k);
+    const double tol = 1e-12 * std::max(1.0, std::abs(z));
+    if (std::fabs(z.imag()) <= tol) f.push_back({Poly({1.0, -z.real()}), cx(z.real(), 0.0)});
+    else if (z.imag() > 0.0) f.push_back({Poly({1.0, -2.0 * z.real(), std::norm(z)}), z});
+  }
+  return f;
+}
+
+arma::uword factorsDegree(const std::vector<CascadeFactor> &f) {
+  arma::uword d = 0;
+  for (const CascadeFactor &x : f) d += x.poly.n_elem - 1;
+  return d;
+}
+
+// The cascade's sections: each denominator factor paired with the MA factor
+// (the same degree) whose root is closest, closest pairs first; what can't
+// be paired goes into one last section, the products of the leftovers on
+// each side (no near-cancellation to keep there). Empty when the leftovers'
+// degrees differ.
+std::vector<Section> pairSections(const std::vector<CascadeFactor> &dF, const std::vector<CascadeFactor> &tF) {
+  const size_t nd = dF.size(), nt = tF.size();
+  std::vector<bool> usedD(nd, false), usedT(nt, false);
+  std::vector<Section> sec;
+  // AR factors first, so that none is left over with difference factors
+  // (the local AR prior needs sections of AR factors only): each with the
+  // nearest MA factor of its degree, a quadratic without one with the two
+  // nearest real MA factors
+  for (size_t i = 0; i < nd; ++i) {
+    if (!dF[i].ar) continue;
+    double best = arma::datum::inf;
+    size_t bj = 0;
+    for (size_t j = 0; j < nt; ++j) {
+      if (usedT[j] || dF[i].poly.n_elem != tF[j].poly.n_elem) continue;
+      double dist = std::abs(dF[i].root - tF[j].root);
+      if (dist < best) {
+        best = dist;
+        bj = j;
+      }
+    }
+    if (std::isfinite(best)) {
+      usedD[i] = usedT[bj] = true;
+      sec.push_back({dF[i].poly, tF[bj].poly, 1});
+      continue;
+    }
+    if (dF[i].poly.n_elem != 3) continue;
+    size_t j1 = nt, j2 = nt;
+    for (size_t j = 0; j < nt; ++j) {
+      if (usedT[j] || tF[j].poly.n_elem != 2) continue;
+      double dist = std::abs(dF[i].root - tF[j].root);
+      if (j1 == nt || dist < std::abs(dF[i].root - tF[j1].root)) {
+        j2 = j1;
+        j1 = j;
+      } else if (j2 == nt || dist < std::abs(dF[i].root - tF[j2].root)) {
+        j2 = j;
+      }
+    }
+    if (j2 == nt) continue;
+    usedD[i] = usedT[j1] = usedT[j2] = true;
+    sec.push_back({dF[i].poly, Poly(arma::conv(tF[j1].poly, tF[j2].poly)), 1});
+  }
+  for (;;) {
+    double best = arma::datum::inf;
+    size_t bi = 0, bj = 0;
+    for (size_t i = 0; i < nd; ++i) {
+      if (usedD[i]) continue;
+      for (size_t j = 0; j < nt; ++j) {
+        if (usedT[j] || dF[i].poly.n_elem != tF[j].poly.n_elem) continue;
+        double dist = std::abs(dF[i].root - tF[j].root);
+        if (dist < best) {
+          best = dist;
+          bi = i;
+          bj = j;
+        }
+      }
+    }
+    if (!std::isfinite(best)) break;
+    usedD[bi] = usedT[bj] = true;
+    sec.push_back({dF[bi].poly, tF[bj].poly, dF[bi].ar ? 1 : 0});
+  }
+  Poly restD({1.0}), restT({1.0});
+  int nAr = 0, nOther = 0;
+  for (size_t i = 0; i < nd; ++i)
+    if (!usedD[i]) {
+      restD = arma::conv(restD, dF[i].poly);
+      ++(dF[i].ar ? nAr : nOther);
+    }
+  for (size_t j = 0; j < nt; ++j)
+    if (!usedT[j]) restT = arma::conv(restT, tF[j].poly);
+  if (restD.n_elem > 1 || restT.n_elem > 1) {
+    if (restD.n_elem != restT.n_elem) return {};
+    sec.push_back({restD, restT, nAr == 0 ? 0 : (nOther == 0 ? 1 : 2)});
+  }
+  return sec;
+}
+
+// |prod_k (1 - rho_k z)|^2 / |ar(z)|^2 at the L-th roots of unity: the
+// spectral density (unit innovation variance) of w ~ (Theta ma / ar) e.
+vec armaSpectrum(const arma::cx_vec &rho, const Poly &ar, arma::uword L) {
+  vec s(L);
+  for (arma::uword m = 0; m < L; ++m) {
+    const cx z = std::polar(1.0, 2.0 * arma::datum::pi * (double)m / (double)L);
+    cx th = 1.0, a = 0.0, zk = 1.0;
+    for (arma::uword k = 0; k < rho.n_elem; ++k) th *= 1.0 - rho(k) * z;
+    for (arma::uword k = 0; k < ar.n_elem; ++k, zk *= z) a += ar(k) * zk;
+    s(m) = std::norm(th) / std::norm(a);
+  }
+  return s;
+}
+
 } // namespace
+
+vec noiseSeries(const vec &y, const mat &u, const std::vector<std::pair<Poly, Poly>> &polys) {
+  vec n = y;
+  for (arma::uword i = 1; i < polys.size() && i <= u.n_cols; ++i) n -= filterSignal(polys[i].first, polys[i].second, u.col(i - 1));
+  return n;
+}
+
+double factoredMaxInverseRoot(const FactoredNoise &fn) {
+  double mx = 0.0;
+  if (fn.A.n_rows > 0) {
+    arma::cx_vec rho;
+    if (!arma::eig_gen(rho, fn.A)) return arma::datum::nan;
+    mx = arma::max(arma::abs(rho));
+  }
+  arma::cx_vec rm = inverseRoots(fn.ma);
+  if (rm.n_elem > 0) mx = std::max(mx, arma::max(arma::abs(rm)));
+  return mx;
+}
+
+FactoredExactOut factoredExact(const vec &nIn, const FactoredNoise &fn, int nfor, arma::uword prefix) {
+  FactoredExactOut out;
+  const arma::uword qA = fn.A.n_rows;
+  if (fn.A.n_cols != qA || fn.diffRoots.size() != fn.diffFactors.size()) return out;
+  arma::uword d = 0; // unit roots
+  for (const Poly &f : fn.diffFactors) d += f.n_elem - 1;
+
+  // MA inverse roots (A's eigenvalues and ma's), reflected into the unit
+  // disc; AR inverse roots (stationary)
+  arma::cx_vec rhoA;
+  if (qA > 0 && !arma::eig_gen(rhoA, fn.A)) return out;
+  arma::cx_vec rho = arma::join_cols(rhoA, inverseRoots(fn.ma));
+  out.maxRho = rho.n_elem > 0 ? arma::max(arma::abs(rho)) : 0.0;
+  for (arma::uword k = 0; k < rho.n_elem; ++k) {
+    double m = std::abs(rho(k));
+    if (m > 1.0) {
+      double lm = std::log(m);
+      out.logOutside2 += lm * lm;
+      rho(k) = 1.0 / std::conj(rho(k));
+    }
+  }
+  Poly ar = fn.ar;
+  {
+    arma::uword k = ar.n_elem;
+    while (k > 1 && ar(k - 1) == 0.0) --k;
+    ar = ar.head(k);
+  }
+  arma::cx_vec phi = inverseRoots(ar);
+  const double phiMax = phi.n_elem > 0 ? arma::max(arma::abs(phi)) : 0.0;
+  if (!(phiMax < 1.0)) return out;
+  // Common AR/MA roots cancel (the same stationary process): DT with its
+  // slope at 0 has (1 - damp B) in Theta, and the local AR prior below needs
+  // them apart
+  {
+    std::vector<bool> keepR(rho.n_elem, true), keepP(phi.n_elem, true);
+    bool any = false;
+    for (arma::uword m = 0; m < phi.n_elem; ++m)
+      for (arma::uword k = 0; k < rho.n_elem; ++k)
+        if (keepR[k] && std::abs(rho(k) - phi(m)) <= 1e-12) {
+          keepR[k] = keepP[m] = false;
+          any = true;
+          break;
+        }
+    if (any) {
+      std::vector<cx> r2, p2;
+      for (arma::uword k = 0; k < rho.n_elem; ++k)
+        if (keepR[k]) r2.push_back(rho(k));
+      for (arma::uword m = 0; m < phi.n_elem; ++m)
+        if (keepP[m]) p2.push_back(phi(m));
+      rho = arma::cx_vec(r2);
+      phi = arma::cx_vec(p2);
+      ar = Poly({1.0});
+      for (const CascadeFactor &f : groupFactors(phi)) ar = arma::conv(ar, f.poly);
+      if (factorsDegree(groupFactors(phi)) != phi.n_elem) return out;
+    }
+  }
+  const arma::uword q = rho.n_elem;
+  const arma::uword p = phi.n_elem;
+  const arma::uword dd = d + p; // degree of Delta*ar
+  if (q == 0 || dd == 0) return out;
+
+  const arma::uword T = prefix > 0 ? prefix + d : nIn.n_elem;
+  if (T > nIn.n_elem || T < d + 1) return out;
+  const vec nRaw = nIn.head(T);
+  if (!nRaw.is_finite()) return out;
+  const arma::uword M = T - d; // terms: w = Delta n
+
+  // Delta's null space at times t0..t0+len-1: 1[, t] for the unit roots at
+  // 1 (AT: two), (-1)^t at 1+B, cos/sin(l t) for each cycle (t centred and
+  // scaled by T). Its least-squares fit is subtracted from n: Delta
+  // annihilates it, so w and the likelihood are unchanged, but the cascade's
+  // v0 no longer carries the series' level and seasonal pattern, whose
+  // size (log demand ~ 10) made the smoothed shocks lose ~1e-12 -- too much
+  // where z almost determines w_1 (AR part with clustered cycles: Qw ~
+  // 1e-14; the criterion was irreversible in time by up to 1e-4). The
+  // forecasts get the fit's extrapolation back.
+  auto nullBasis = [&](arma::uword t0, arma::uword len) {
+    mat B(len, d, arma::fill::zeros);
+    arma::uword col = 0, ones = 0;
+    for (size_t k = 0; k < fn.diffFactors.size(); ++k) {
+      const Poly &f = fn.diffFactors[k];
+      for (arma::uword i = 0; i < len; ++i) {
+        const double t = (double)(t0 + i), s = (t - 0.5 * (double)T) / (double)T;
+        if (f.n_elem == 2 && f(1) < 0) B(i, col) = std::pow(s, (double)ones);
+        else if (f.n_elem == 2) B(i, col) = (t0 + i) % 2 == 0 ? 1.0 : -1.0;
+        else {
+          const double l = std::arg(fn.diffRoots[k]);
+          B(i, col) = std::cos(l * t);
+          B(i, col + 1) = std::sin(l * t);
+        }
+      }
+      if (f.n_elem == 2 && f(1) < 0) ++ones;
+      col += f.n_elem - 1;
+    }
+    return B;
+  };
+  // (any element of the null space may be subtracted: where the basis is
+  // ill-conditioned -- a short series or prefix, clustered frequencies --
+  // none is)
+  vec nullCoef(d, arma::fill::zeros);
+  {
+    const mat B0 = nullBasis(0, T);
+    mat Qb, Rb;
+    if (T > d && arma::qr_econ(Qb, Rb, B0)) {
+      const vec dg = arma::abs(Rb.diag());
+      if (dg.min() > 1e-8 * dg.max()) {
+        vec c;
+        if (arma::solve(c, arma::trimatu(Rb), Qb.t() * nRaw, arma::solve_opts::no_approx) && c.is_finite()) nullCoef = c;
+      }
+    }
+  }
+  const vec n = nRaw - nullBasis(0, T) * nullCoef;
+
+  // w = Delta n, by the factors one at a time
+  auto wSeries = [&]() {
+    vec w = n;
+    for (const Poly &f : fn.diffFactors) w = filterSignal(f, Poly({1.0}), w);
+    return vec(w.tail(M));
+  };
+
+  // The first k terms directly: w's autocovariances from its spectrum
+  // (Theta ma in product form; enough points that the aliased tail of an
+  // AR part is below rounding), Durbin-Levinson. Exact for few terms (the
+  // modes need no resolving); with checkReverse also on the reversed block
+  // (a stationary series' likelihood is time-reversible), failing when the
+  // two differ: longer blocks with clustered modes are lost to rounding.
+  auto direct = [&](arma::uword k, bool checkReverse) -> FactoredExactOut {
+    FactoredExactOut o;
+    o.maxRho = out.maxRho;
+    o.logOutside2 = out.logOutside2;
+    double need = 2.0 * (double)(q + k) + 2.0;
+    if (p > 0) need = std::max(need, (double)(q + k) + 40.0 / -std::log(phiMax));
+    arma::uword Lf = 1;
+    while ((double)Lf < need && Lf < (1u << 22)) Lf *= 2;
+    if ((double)Lf < need) return o;
+    const vec gAll = arma::real(arma::ifft(arma::cx_vec(armaSpectrum(rho, ar, Lf), vec(Lf, arma::fill::zeros))));
+    const vec gamma = gAll.head(k);
+    const vec w = wSeries();
+    auto dl = [&](vec block, double &S, double &ld) {
+      vec D;
+      durbinLevinsonWhiten(gamma, block, D);
+      if (!D.is_finite() || arma::any(D <= 0)) return false;
+      S = arma::dot(block / D, block);
+      ld = arma::sum(arma::log(D));
+      return std::isfinite(S) && std::isfinite(ld);
+    };
+    double S, ld;
+    if (!dl(w.head(k), S, ld)) return o;
+    const double K = (double)k;
+    const double obj = K * std::log(S / K) + ld + K;
+    if (checkReverse) {
+      double Sr, ldr;
+      if (!dl(arma::flipud(vec(w.head(k))), Sr, ldr)) return o;
+      if (!(std::fabs(K * std::log(Sr / K) + ldr + K - obj) <= 1e-7 * std::max(1.0, std::fabs(obj)))) return o;
+    }
+    o.S = S;
+    o.logdet = ld;
+    o.M = k;
+    o.obj = obj;
+    o.ok = std::isfinite(obj);
+    return o;
+  };
+  if (prefix > 0 && (prefix <= kFactoredDirectPrefix || prefix <= p)) return direct(prefix, false);
+  if (M <= p) return out;
+
+  // log |det W| (Vandermonde of the MA roots); coincident roots: no
+  // factored form
+  double ldW = 0.0;
+  for (arma::uword k = 0; k < q; ++k)
+    for (arma::uword l = k + 1; l < q; ++l) {
+      double dist = std::abs(rho(l) - rho(k));
+      if (!(dist > 1e-11)) return out;
+      ldW += std::log(dist);
+    }
+
+  // The cascade e = (Delta ar / Theta ma) n: z = ar Delta n (M - p values)
+  // is the MA(q) Theta ma (B) e, the shocks from z's first value back q.
+  // Degrees made equal with factors of root 0: q > dd: dd factors 1 + 0B
+  // and as many values prepended to n (they never enter z); dd > q: MA
+  // factors 1 + 0B (their shocks never enter z: free, zero at the optimum).
+  std::vector<CascadeFactor> den, num = groupFactors(rho);
+  for (size_t k = 0; k < fn.diffFactors.size(); ++k) den.push_back({fn.diffFactors[k], fn.diffRoots[k]});
+  for (CascadeFactor f : groupFactors(phi)) {
+    f.ar = true;
+    den.push_back(f);
+  }
+  if (factorsDegree(den) != dd || factorsDegree(num) != q) return out;
+  // A real AR factor needs a real MA factor for its section (a complex AR
+  // pair a complex one, or two real ones): one factor of root 0 more on
+  // each side for every one missing (Theta all complex with DT)
+  arma::uword extra = 0;
+  if (p > 0) {
+    long rA = 0, cA = 0, rM = 0, cM = 0;
+    for (const CascadeFactor &f : den)
+      if (f.ar) ++(f.poly.n_elem == 2 ? rA : cA);
+    for (const CascadeFactor &f : num) ++(f.poly.n_elem == 2 ? rM : cM);
+    if (dd > q) rM += (long)(dd - q);
+    const long need = rA + 2 * std::max(0L, cA - cM) - rM;
+    if (need > 0) extra = (arma::uword)need;
+  }
+  const arma::uword kd = (q > dd ? q - dd : 0) + extra, km = (dd > q ? dd - q : 0) + extra;
+  for (arma::uword k = 0; k < kd; ++k) den.push_back({Poly({1.0, 0.0}), cx(0.0, 0.0)});
+  for (arma::uword k = 0; k < km; ++k) num.push_back({Poly({1.0, 0.0}), cx(0.0, 0.0)});
+  const arma::uword Qf = std::max(q, dd) + extra; // free initial outputs
+  std::vector<Section> sec = pairSections(den, num);
+  if (sec.empty()) return out;
+
+  // The AR part's stationary prior, local to the cascade (see below): the
+  // sections of the AR factors merged into one (ar over the MA factors
+  // paired with them), last. Needs q >= p, distinct AR roots, no MA root on
+  // an AR root, and no section mixing AR and difference factors; otherwise
+  // the AR part goes by Ansley's conditional (further below).
+  bool local = false;
+  if (p > 0 && q >= p) {
+    double sepAr = arma::datum::inf, sepMa = arma::datum::inf;
+    for (arma::uword m = 0; m < p; ++m) {
+      for (arma::uword l = m + 1; l < p; ++l) sepAr = std::min(sepAr, std::abs(phi(m) - phi(l)));
+      for (arma::uword k = 0; k < q; ++k) sepMa = std::min(sepMa, std::abs(rho(k) - phi(m)));
+    }
+    local = sepAr > 1e-8 && sepMa > 1e-12;
+    Section arSec{Poly({1.0}), Poly({1.0}), 1};
+    std::vector<Section> rest;
+    for (const Section &s : sec) {
+      if (s.kind == 2) local = false;
+      if (s.kind == 1) {
+        arSec.del = arma::conv(arSec.del, s.del);
+        arSec.the = arma::conv(arSec.the, s.the);
+      } else {
+        rest.push_back(s);
+      }
+    }
+    if (std::getenv("TSENGINE_DBG_LOCAL")) {
+      int k2 = 0;
+      for (const Section &s : sec) k2 += s.kind == 2;
+      std::fprintf(stderr, "WHY sepAr=%g sepMa=%g mixed=%d deg=%d\n", sepAr, sepMa, k2, (int)arSec.del.n_elem - 1);
+    }
+    if (local && arSec.del.n_elem == p + 1) {
+      rest.push_back(arSec);
+      sec = rest;
+    } else {
+      local = false;
+    }
+  }
+  const arma::uword Tp = T + kd;
+  arma::uword L = 0; // longest section (rows kept for the forecasts)
+  for (const Section &s : sec) L = std::max<arma::uword>(L, s.del.n_elem - 1);
+  if (Tp <= L + Qf) return out;
+  mat U(Tp, Qf + 1, arma::fill::zeros);
+  U.col(0).tail(T) = n;
+  arma::uword cols = 1;
+  std::vector<mat> tails; // each stage's last L rows (active columns), for the forecasts
+  if (nfor > 0) tails.push_back(U.rows(Tp - L, Tp - 1).cols(0, 0));
+  vec in(Tp);
+  for (const Section &s : sec) {
+    const arma::uword r = s.del.n_elem - 1;
+    for (arma::uword c = 0; c < cols + r; ++c) {
+      double *col = U.colptr(c);
+      if (c < cols) {
+        std::copy(col, col + Tp, in.memptr());
+      } else {
+        in.zeros();
+        std::fill(col, col + Tp, 0.0);
+        col[c - cols] = 1.0; // the new free initial output
+      }
+      for (arma::uword t = r; t < Tp; ++t) {
+        double v = 0.0;
+        for (arma::uword i = 0; i <= r; ++i) v += s.del(i) * in(t - i);
+        for (arma::uword i = 1; i <= r; ++i) v -= s.the(i) * col[t - i];
+        col[t] = v;
+      }
+    }
+    cols += r;
+    if (nfor > 0) tails.push_back(U.rows(Tp - L, Tp - 1).cols(0, cols - 1));
+  }
+  if (cols != Qf + 1) return out;
+
+  // Local AR prior. The last section's input u is (theta_a/ar) e, a small
+  // stationary ARMA(p, p) of the shocks: its first p values are Psi0 e_0..
+  // e_{p-1} (Psi0 lower triangular Toeplitz of its psi weights) plus nu,
+  // the part of the shocks before the sample, independent of them, ~ N(0,
+  // C_a), C_a(i, k) = sum_{s >= 1} psi_{i+s} psi_{k+s}. So the shocks and
+  // L_a^-1 nu (C_a = L_a L_a') are i.i.d. and S = min over beta of |e|^2 +
+  // |L_a^-1 nu|^2: p more rows in the same least squares. Every quantity is
+  // local (no tail of the whole model's psi, no conditioning on z: Ansley's
+  // form below cancelled ~1e4 down to ~1e-8 with clustered cycles). The
+  // section copies u's first p values into e's (existing columns) and adds
+  // its p free outputs (new columns, unit impulses): nu = (I - Psi0) u_0..
+  // u_{p-1} - Psi0 beta_new.
+  mat Ua = U; // U, plus the nu rows when local
+  if (local) {
+    const Section &s = sec.back();
+    const arma::uword J = 2 * p + 2 + (arma::uword)std::ceil(40.0 / -std::log(std::max(phiMax, 1e-300)));
+    vec psa(J, arma::fill::zeros);
+    for (arma::uword j = 0; j < J; ++j) {
+      double v = j <= p ? s.the(j) : 0.0;
+      for (arma::uword i = 1; i <= p && i <= j; ++i) v -= s.del(i) * psa(j - i);
+      psa(j) = v;
+    }
+    mat Ca(p, p), Psi0(p, p, arma::fill::zeros);
+    for (arma::uword i = 0; i < p; ++i)
+      for (arma::uword k = i; k < p; ++k) {
+        double c = 0.0;
+        for (arma::uword a = i + 1, b = k + 1; b < J; ++a, ++b) c += psa(a) * psa(b);
+        Ca(i, k) = Ca(k, i) = c;
+        Psi0(k, i) = psa(k - i);
+      }
+    mat La;
+    const arma::uword cb = Qf + 1 - p; // columns before the AR section
+    if (arma::chol(La, Ca, "lower")) {
+      mat nu(p, Qf + 1);
+      const mat top = U.rows(0, p - 1);
+      nu.cols(0, cb - 1) = (arma::eye(p, p) - Psi0) * top.cols(0, cb - 1);
+      nu.cols(cb, Qf) = -Psi0 * top.cols(cb, Qf);
+      mat nuT;
+      // (first: an MA root next to an AR root makes C_a tiny and these
+      // rows heavy, which Householder QR takes accurately only on top)
+      if (arma::solve(nuT, arma::trimatl(La), nu, arma::solve_opts::no_approx) && nuT.is_finite())
+        Ua = arma::join_cols(nuT, U);
+      else
+        local = false;
+    } else {
+      local = false;
+    }
+  }
+  if (p > 0 && std::getenv("TSENGINE_DBG_LOCAL")) std::fprintf(stderr, "LOCALDBG p=%d q=%d dd=%d local=%d\n", (int)p, (int)q, (int)dd, (int)local);
+  const mat V = Ua.cols(1, Qf);
+  mat Qm, R;
+  if (!arma::qr_econ(Qm, R, V)) return out;
+  vec beta;
+  if (!arma::solve(beta, arma::trimatu(R), -(Qm.t() * Ua.col(0)), arma::solve_opts::no_approx)) return out;
+  const vec ehat = Ua.col(0) + V * beta;
+  double S = arma::dot(ehat, ehat);
+
+  // log det of z's covariance = log det(Phi^H Phi) - 2 log|det W|, the Gram
+  // matrix of the modes over z's shocks, sum_{s<Ts} (conj(rho_k) rho_l)^s =
+  // expm1(Ts w)/expm1(w), w = log of the product (accurate where the
+  // product is next to 1)
+  const double Ts = (double)(M - p + q);
+  arma::cx_mat G(q, q);
+  for (arma::uword k = 0; k < q; ++k)
+    for (arma::uword l = k; l < q; ++l) {
+      cx g;
+      if (std::abs(rho(k)) == 0.0 || std::abs(rho(l)) == 0.0) {
+        g = 1.0;
+      } else {
+        cx w(std::log(std::abs(rho(k))) + std::log(std::abs(rho(l))), std::arg(rho(l)) - std::arg(rho(k)));
+        g = std::abs(w) == 0.0 ? cx(Ts, 0.0) : cexpm1(Ts * w) / cexpm1(w);
+      }
+      G(k, l) = g;
+      G(l, k) = std::conj(g);
+    }
+  arma::cx_mat RG;
+  bool gramOk = arma::chol(RG, G);
+  double ldG = 0.0, rmin = arma::datum::inf, rmax = 0.0;
+  for (arma::uword k = 0; gramOk && k < q; ++k) {
+    const double rk = std::real(RG(k, k));
+    ldG += 2.0 * std::log(rk);
+    rmin = std::min(rmin, rk);
+    rmax = std::max(rmax, rk);
+  }
+  // modes the sample doesn't resolve (a short series or prefix, roots
+  // closer than ~1/T): the Gram matrix is singular to rounding and the
+  // determinant lost (the diagonal of R bounds its condition from below);
+  // a prefix then directly, if that is accurate
+  if (!gramOk || !(rmax / rmin < 1e6)) return prefix > 0 ? direct(prefix, true) : out;
+  double logdet = ldG - 2.0 * ldW;
+
+  // Local AR prior: log det Gamma_w with the same modes. The null space of
+  // (shocks, L_a^-1 nu) -> w is spanned by mode k: shocks rho_k^s, nu_i =
+  // sum_m r_m phi_m^(i+1) / (rho_k - phi_m) (r_m the residues of theta_a/ar
+  // at the AR roots phi_m). With det Gamma = det(N^H N) / |det N_F|^2 (N_F
+  // the rows of L_a^-1 nu and of the first q - p shocks; the rest map
+  // unit-triangularly), theta_a drops out:
+  //   N^H N = G + F^H Kt^-1 F,  F(m, k) = 1 / (rho_k - phi_m),
+  //   Kt(m, l) = 1 / (1 - phi_m conj(phi_l)) = sum_s phi_m^s conj(phi_l)^s,
+  //   |det N_F|^2 = |Vand(phi)|^2 |Vand(rho)|^2 / (prod_{k,m} |rho_k -
+  //   phi_m|^2 det Kt).
+  // (ARMA(1,1), one value: log(1 + (phi - rho)^2 / (1 - phi^2)).) Every
+  // term a Gram matrix or a product of root distances: no cancellation.
+  if (local) {
+    arma::cx_mat Kt(p, p), F(p, q);
+    double ldV = 0.0, ldRP = 0.0;
+    for (arma::uword m = 0; m < p; ++m) {
+      for (arma::uword l = 0; l < p; ++l) Kt(m, l) = 1.0 / (1.0 - phi(m) * std::conj(phi(l)));
+      for (arma::uword l = m + 1; l < p; ++l) ldV += std::log(std::abs(phi(m) - phi(l)));
+      for (arma::uword k = 0; k < q; ++k) {
+        F(m, k) = 1.0 / (rho(k) - phi(m));
+        ldRP += std::log(std::abs(rho(k) - phi(m)));
+      }
+    }
+    arma::cx_mat LK, Y, RN;
+    bool ok = arma::chol(LK, Kt, "lower") && arma::solve(Y, arma::trimatl(LK), F, arma::solve_opts::no_approx) &&
+              arma::chol(RN, arma::cx_mat(G + Y.t() * Y));
+    if (!ok) return prefix > 0 ? direct(prefix, true) : out;
+    double ldN = 0.0, ldK = 0.0;
+    for (arma::uword k = 0; k < q; ++k) ldN += 2.0 * std::log(std::real(RN(k, k)));
+    for (arma::uword m = 0; m < p; ++m) ldK += 2.0 * std::log(std::real(LK(m, m)));
+    logdet = ldN - 2.0 * ldW - 2.0 * ldV + 2.0 * ldRP + ldK;
+  }
+
+  // The AR part (Ansley): z leaves out w_1..w_p, which given z are
+  // Gaussian. w_t = sum_j psi_j e_{t-j} (psi of Theta ma / ar): the shocks
+  // z shares (its first q, rows i0.. of the cascade) with weights H, plus
+  // an independent part whose covariance C is a tail sum of psi products.
+  // Given z the shared shocks have mean ehat_s and covariance K K' (the
+  // null space's projector, K = V_s R^-1), so w_1..w_p ~ N(H ehat_s, Qw),
+  // Qw = H K K' H' + C: their quadratic form and log determinant are added
+  // (and beta moved to the conditional mean given them, for the forecasts).
+  // psi in double-double: Theta ma's real factors multiplied out and the
+  // recursion psi_j = theta_j - sum ar_i psi_{j-i} both in double-double.
+  // With clustered cycles z almost determines w_1 (Qw ~ 1e-15, C ~ 1e-20:
+  // the tail of psi is a residue of ~1e-10 left by terms of ~1e4), and psi
+  // from the expanded coefficients in double (FFT: absolute error ~1e-10)
+  // or from an impulse through the cascade (huge residues of the clustered
+  // unit roots, cancelled by Delta) left C wrong by percents. Only where
+  // the local prior above can't be used.
+  if (p > 0 && !local) {
+    const arma::uword J = q + p + 2 + (arma::uword)std::ceil(40.0 / -std::log(std::max(phiMax, 1e-300)));
+    std::vector<DoubleDouble> th(1, DoubleDouble(1.0));
+    for (const CascadeFactor &f : groupFactors(rho)) {
+      std::vector<DoubleDouble> nx(th.size() + f.poly.n_elem - 1);
+      for (size_t a = 0; a < th.size(); ++a)
+        for (arma::uword b = 0; b < f.poly.n_elem; ++b) nx[a + b] = nx[a + b] + th[a] * DoubleDouble(f.poly(b));
+      th = nx;
+    }
+    std::vector<DoubleDouble> psd(J);
+    for (arma::uword j = 0; j < J; ++j) {
+      DoubleDouble v = j < th.size() ? th[j] : DoubleDouble(0.0);
+      for (arma::uword i = 1; i <= p && i <= j; ++i) v = v + (-(DoubleDouble(ar(i)) * psd[j - i]));
+      psd[j] = v;
+    }
+    vec psi(J);
+    for (arma::uword j = 0; j < J; ++j) psi(j) = psd[j].hi + psd[j].lo;
+    mat H(p, q, arma::fill::zeros), C(p, p, arma::fill::zeros);
+    for (arma::uword t = 1; t <= p; ++t)
+      for (arma::uword j = 0; j < q; ++j) {
+        long lag = (long)t - (long)p - 1 + (long)q - (long)j;
+        if (lag >= 0 && (arma::uword)lag < J) H(t - 1, j) = psi((arma::uword)lag);
+      }
+    for (arma::uword t = 1; t <= p; ++t)
+      for (arma::uword t2 = t; t2 <= p; ++t2) {
+        double c = 0.0; // sum over lags j >= q - p + t of psi_j psi_{j + t2 - t} (psi_j = 0 for j < 0)
+        const long a0 = std::max(0L, (long)q - (long)p + (long)t);
+        for (arma::uword a = (arma::uword)a0, b = a + (t2 - t); b < J; ++a, ++b) c += psi(a) * psi(b);
+        C(t - 1, t2 - 1) = C(t2 - 1, t - 1) = c;
+      }
+    const arma::uword i0 = kd + dd - q; // z's shocks: the last M - p + q rows
+    const mat Vs = V.rows(i0, i0 + q - 1);
+    mat K;
+    if (!arma::solve(K, arma::trimatl(R.t()), Vs.t(), arma::solve_opts::no_approx)) return out; // K' = R^-T Vs'
+    K = K.t();
+    const mat HK = H * K;
+    const mat Qw = HK * HK.t() + C;
+    const vec r = wSeries().head(p) - H * ehat.subvec(i0, i0 + q - 1);
+    mat RQ;
+    if (!arma::chol(RQ, Qw)) return out;
+    vec u;
+    if (!arma::solve(u, arma::trimatl(RQ.t()), r, arma::solve_opts::no_approx)) return out;
+    S += arma::dot(u, u);
+    logdet += 2.0 * arma::sum(arma::log(RQ.diag()));
+    if (nfor > 0) {
+      const vec qr = arma::solve(arma::trimatu(RQ), u); // Qw^-1 r
+      beta += arma::solve(arma::trimatu(R), K.t() * (H.t() * qr));
+    }
+  }
+
+  out.S = S;
+  out.logdet = logdet;
+  out.M = M;
+  const double Md = (double)M;
+  out.obj = Md * std::log(S / Md) + logdet + Md;
+  out.ok = std::isfinite(out.obj);
+
+  // forecasts: the cascade backwards, (theta/delta) per section, from the
+  // smoothed shocks (zero in the future); each stage's past is its signal
+  // at the estimated beta. psi weights: the same from a unit impulse.
+  if (nfor > 0 && out.ok) {
+    const arma::uword K = sec.size();
+    std::vector<vec> sig(K + 1); // each stage's last L values then nfor future ones
+    for (arma::uword st = 0; st <= K; ++st) {
+      const mat &tl = tails[st];
+      vec coef(tl.n_cols);
+      coef(0) = 1.0;
+      if (tl.n_cols > 1) coef.tail(tl.n_cols - 1) = beta.head(tl.n_cols - 1);
+      sig[st] = arma::join_cols(tl * coef, vec(nfor, arma::fill::zeros));
+    }
+    std::vector<vec> imp(K + 1, vec(L + nfor, arma::fill::zeros));
+    imp[K](L) = 1.0;
+    for (arma::uword st = K; st >= 1; --st) {
+      const Section &s = sec[st - 1];
+      const arma::uword r = s.del.n_elem - 1;
+      for (int h = 0; h < nfor; ++h) {
+        const arma::uword t = L + h;
+        double v = 0.0, vi = 0.0;
+        for (arma::uword i = 0; i <= r; ++i) {
+          v += s.the(i) * sig[st](t - i);
+          vi += s.the(i) * imp[st](t - i);
+        }
+        for (arma::uword i = 1; i <= r; ++i) {
+          v -= s.del(i) * sig[st - 1](t - i);
+          vi -= s.del(i) * imp[st - 1](t - i);
+        }
+        sig[st - 1](t) = v;
+        imp[st - 1](t) = vi;
+      }
+    }
+    out.forecast = sig[0].tail(nfor) + nullBasis(T, (arma::uword)nfor) * nullCoef;
+    out.psi = imp[0].tail(nfor);
+  }
+  return out;
+}
 
 AuxOut auxTFfun(vec x, vec y, const mat &u, const ModelSpec &spec, int back,
                 const std::vector<arma::uvec> &nans, int ini,
@@ -149,6 +831,7 @@ AuxOut auxTFfun(vec x, vec y, const mat &u, const ModelSpec &spec, int back,
   vec e = dy.subvec(nn - 1, dy.n_elem - 1) - yhat;
 
   double obj = 0.0;
+  vec Dout;
   if (back > -1) {
     Poly ppoollyy = deconv(polys[0].second, DIFFoper);
     vec dfy = filterSignal(ppoollyy, Poly({1.0}), e);
@@ -170,11 +853,34 @@ AuxOut auxTFfun(vec x, vec y, const mat &u, const ModelSpec &spec, int back,
     Poly ar = deconv(polys[0].second, DIFFoper);
     const arma::uword M = e.n_elem;
     const double NN = (double)M;
-    if (arOnly && ini == 0) {
+    // The factored form, where the model has one (ModelTFOptions::
+    // factoredNoise): on the undifferenced noise, its own invertibility
+    // penalty from the same accurate roots (the expanded numerator's roots
+    // are not reliable there); the methods below if it fails.
+    if (spec.factoredNoise && inicondU.n_rows == 0) {
+      FactoredNoise fn;
+      if (spec.factoredNoise(x, fn)) {
+        FactoredExactOut fo = factoredExact(noiseSeries(y, u, polys), fn);
+        if (fo.ok && fo.M == M)
+          return {fo.obj + spec.invertibilityWeight * invertibilityKappa(M) * fo.logOutside2, e, vec()};
+      }
+    }
+    if (spec.squareRootExact) {
+      // The same likelihood by the square-root factorization (see
+      // armaExactSqrt()), for covariances too ill-conditioned for
+      // Durbin-Levinson (ModelTFOptions::squareRootExact).
+      ArmaSqrtOut sq = armaExactSqrt(e, polys[0].first, ar);
+      obj = sq.obj;
+      if (sq.ok) {
+        e = sq.x % arma::sqrt(sq.D);
+        Dout = sq.D;
+      }
+    } else if (arOnly && ini == 0) {
       // No AR or MA left (e.g. "1/(1-B)" with free parameters elsewhere): e
       // is white noise.
       double S = arma::dot(e, e);
       obj = NN * std::log(S / NN) + NN;
+      Dout = vec(M, arma::fill::ones);
     } else if (arOnly) {
       // Pure AR(p), p = ini: the first p values have covariance
       // sigma^2*Gamma_p, the rest are ar(B) e_t, white noise -- the exact
@@ -191,6 +897,7 @@ AuxOut auxTFfun(vec x, vec y, const mat &u, const ModelSpec &spec, int back,
       double S = arma::dot(block / D, block) + arma::dot(rest, rest);
       obj = NN * std::log(S / NN) + arma::sum(arma::log(D)) + NN;
       e = arma::join_cols(block, rest);
+      Dout = arma::join_cols(D, vec(M - ini, arma::fill::ones));
     } else {
       // Whitening (the ldl-of-a-dense-M-x-M-Toeplitz-matrix step) is done
       // via Durbin-Levinson: the same (residual, variance) sequence from the
@@ -203,10 +910,11 @@ AuxOut auxTFfun(vec x, vec y, const mat &u, const ModelSpec &spec, int back,
       double S = arma::dot(ef / D, ef);
       obj = NN * std::log(S / NN) + arma::sum(arma::log(D)) + NN;
       e = ef;
+      Dout = D;
     }
-    obj += invertibilityPenalty(spec, x, invertibilityKappa(M), nullptr);
+    obj += invertibilityPenalty(spec, x, spec.invertibilityWeight * invertibilityKappa(M), nullptr);
   }
-  return {obj, e};
+  return {obj, e, Dout};
 }
 
 namespace {
@@ -500,7 +1208,7 @@ AuxGrad auxTFgradEML(const vec &x, const vec &yIn, const mat &u, const ModelSpec
   }
   backFromE0(gE0, f, yIn, u, nans, DIFFoper, need, adj);
   out.grad = chainRule(dps, DIFFoper, adj);
-  double pen = invertibilityPenalty(spec, x, invertibilityKappa(M), &out.grad);
+  double pen = invertibilityPenalty(spec, x, spec.invertibilityWeight * invertibilityKappa(M), &out.grad);
   if (computeObj) out.obj += pen;
   return out;
 }
@@ -535,6 +1243,181 @@ vec exactArmaForecast(const vec &w, const Poly &num, const Poly &ar, int nfor) {
     }
   }
   return x.subvec(M, N - 1);
+}
+
+double armaExactLevinson(const vec &w, const Poly &num, const Poly &ar) {
+  const arma::uword M = w.n_elem;
+  if (M == 0) return arma::datum::nan;
+  vec sigma;
+  vec gamma = noiseAutocovariances(num, ar, M, M, sigma);
+  vec ef = w, D;
+  durbinLevinsonWhiten(gamma, ef, D);
+  const double NN = (double)M;
+  return NN * std::log(arma::dot(ef / D, ef) / NN) + arma::sum(arma::log(D)) + NN;
+}
+
+bool exactObjectivesAgree(double levinson, double squareRoot) {
+  if (!std::isfinite(squareRoot)) return true;
+  return std::isfinite(levinson) && std::fabs(levinson - squareRoot) <= 1e-5 * std::max(1.0, std::fabs(squareRoot));
+}
+
+ArmaSqrtOut armaExactSqrt(const vec &w, const Poly &numIn, const Poly &arIn, int nfor) {
+  ArmaSqrtOut out;
+  // trailing zero coefficients don't count in the orders
+  arma::uword nq = numIn.n_elem, np = arIn.n_elem;
+  while (nq > 1 && numIn(nq - 1) == 0.0) --nq;
+  while (np > 1 && arIn(np - 1) == 0.0) --np;
+  if (nq == 0 || np == 0 || arIn(0) == 0.0) return out;
+  const vec num = numIn.head(nq) / arIn(0), ar = arIn.head(np) / arIn(0);
+  const arma::uword q = nq - 1, p = np - 1, M = w.n_elem;
+  if (M <= p) return out;
+
+  // psi weights of num/ar, long enough for the tail sums (exactly num for a
+  // pure MA): doubled while the last tenth still carries > 1e-17 of the energy
+  vec psi;
+  if (p == 0) {
+    psi = num;
+  } else {
+    arma::uword L = std::max<arma::uword>(4 * (p + q) + 64, 256);
+    const arma::uword cap = std::max<arma::uword>(16 * M, 1u << 16);
+    for (;;) {
+      vec impulse(L, arma::fill::zeros);
+      impulse(0) = 1.0;
+      psi = filterSignal(num, ar, impulse);
+      double total = arma::dot(psi, psi);
+      arma::uword tail = std::max<arma::uword>(L / 10, 1);
+      vec last = psi.tail(tail);
+      if (!(total > 0) || arma::dot(last, last) <= 1e-17 * total || L >= cap) break;
+      L *= 2;
+    }
+  }
+  auto psiAt = [&](long long k) { return (k >= 0 && (arma::uword)k < psi.n_elem) ? psi((arma::uword)k) : 0.0; };
+
+  // z (Ansley): w itself for t <= p, ar(B) w after (1-based t)
+  vec z(M);
+  for (arma::uword t = 0; t < M; ++t) {
+    if (t < p) {
+      z(t) = w(t);
+    } else {
+      double acc = 0.0;
+      for (arma::uword k = 0; k <= p; ++k) acc += ar(k) * w(t - k);
+      z(t) = acc;
+    }
+  }
+
+  // L in band storage, row i holding columns [i - b, i + b], b = p + q
+  // (wide enough for the first p rows and for the LQ fill, which stays
+  // within the lower bandwidth q of R plus the first block). Columns of xi:
+  // 0..p-1 the independent part of w_1..w_p, then e_s (s = p+1-q, ..., M) at
+  // column s + q - 1 (1-based s).
+  const arma::uword b = p + q, W = 2 * b + 1, n = M + q;
+  mat Lb(M, W, arma::fill::zeros);
+  auto at = [&](arma::uword i, arma::uword j) -> double & { return Lb(i, j + b - i); };
+  auto inBand = [&](arma::uword i, arma::uword j) { return j + b >= i && j <= i + b && j < n; };
+  if (p > 0) {
+    // covariance of the part of w_t (t = 1..p) driven by e_s, s <= p - q:
+    // sum over k >= t - p + q of psi_k psi_{k + t' - t}
+    mat Cu(p, p, arma::fill::zeros);
+    for (arma::uword t = 1; t <= p; ++t)
+      for (arma::uword t2 = t; t2 <= p; ++t2) {
+        long long k0 = std::max<long long>((long long)t - (long long)p + (long long)q, 0);
+        double acc = 0.0;
+        for (long long k = k0; k + (long long)(t2 - t) < (long long)psi.n_elem; ++k) acc += psi((arma::uword)k) * psi((arma::uword)(k + (long long)(t2 - t)));
+        Cu(t - 1, t2 - 1) = Cu(t2 - 1, t - 1) = acc;
+      }
+    mat C;
+    if (!arma::chol(C, Cu, "lower")) {
+      vec lam;
+      mat V;
+      arma::eig_sym(lam, V, Cu);
+      lam.transform([](double v) { return v > 0 ? std::sqrt(v) : 0.0; });
+      C = V * arma::diagmat(lam);
+    }
+    for (arma::uword t = 1; t <= p; ++t) {
+      for (arma::uword j = 0; j < p; ++j) at(t - 1, j) = C(t - 1, j);
+      // the overlapping innovations e_s, s = p+1-q..p, with weight psi_{t-s}
+      for (long long s = (long long)p + 1 - (long long)q; s <= (long long)p; ++s)
+        at(t - 1, (arma::uword)(s + (long long)q - 1)) = psiAt((long long)t - s);
+    }
+  }
+  for (arma::uword t = p + 1; t <= M; ++t)
+    for (arma::uword j = 0; j <= q; ++j) at(t - 1, t - j + q - 1) = num(j);
+
+  // LQ by Givens rotations: zero row i's entries right of the diagonal into
+  // column i; a rotation of columns (i, k) only touches rows i..i+b.
+  struct Rot {
+    arma::uword i, k;
+    double c, s;
+  };
+  std::vector<Rot> rots;
+  if (nfor > 0) rots.reserve(M * b);
+  for (arma::uword i = 0; i < M; ++i) {
+    const arma::uword kmax = std::min<arma::uword>(i + b, n - 1);
+    const arma::uword rmax = std::min<arma::uword>(i + b, M - 1);
+    for (arma::uword k = i + 1; k <= kmax; ++k) {
+      double bik = at(i, k);
+      if (bik == 0.0) continue;
+      double aii = at(i, i), r = std::hypot(aii, bik);
+      double c = aii / r, s = bik / r;
+      for (arma::uword rr = i; rr <= rmax; ++rr) {
+        double li = inBand(rr, i) ? at(rr, i) : 0.0, lk = inBand(rr, k) ? at(rr, k) : 0.0;
+        if (li == 0.0 && lk == 0.0) continue;
+        if (inBand(rr, i)) at(rr, i) = c * li + s * lk;
+        if (inBand(rr, k)) at(rr, k) = -s * li + c * lk;
+      }
+      at(i, k) = 0.0;
+      if (nfor > 0) rots.push_back({i, k, c, s});
+    }
+  }
+
+  // R x = z (R lower banded, bandwidth b), S = |x|^2
+  vec x(M), D(M);
+  double logdet = 0.0;
+  for (arma::uword r = 0; r < M; ++r) {
+    double d = at(r, r);
+    if (!(std::fabs(d) > 0) || !std::isfinite(d)) return out;
+    double acc = z(r);
+    for (arma::uword j = (r > b ? r - b : 0); j < r; ++j) acc -= at(r, j) * x(j);
+    x(r) = acc / d;
+    D(r) = d * d;
+    logdet += 2.0 * std::log(std::fabs(d));
+  }
+  out.S = arma::dot(x, x);
+  out.obj = (double)M * std::log(out.S / (double)M) + logdet + (double)M;
+  out.ok = std::isfinite(out.obj);
+  out.x = x;
+  out.D = D;
+
+  if (nfor > 0) {
+    // E[xi | w] = Q [x; 0], Q = G_1 G_2 ... (the rotations in order), so the
+    // last rotation is applied first; G acts as (v_i, v_k) <- (c v_i - s v_k,
+    // s v_i + c v_k)
+    vec xi(n, arma::fill::zeros);
+    xi.head(M) = x;
+    for (auto it = rots.rbegin(); it != rots.rend(); ++it) {
+      double vi = xi(it->i), vk = xi(it->k);
+      xi(it->i) = it->c * vi - it->s * vk;
+      xi(it->k) = it->s * vi + it->c * vk;
+    }
+    // E[e_s | w] at column s + q - 1; future innovations are zero
+    auto eHat = [&](long long s) {
+      if (s > (long long)M) return 0.0;
+      long long col = s + (long long)q - 1;
+      return (col >= (long long)p && col < (long long)n) ? xi((arma::uword)col) : 0.0;
+    };
+    vec wf(M + (arma::uword)nfor);
+    wf.head(M) = w;
+    for (arma::uword h = 1; h <= (arma::uword)nfor; ++h) {
+      long long t = (long long)M + (long long)h; // 1-based
+      double zf = 0.0;
+      for (arma::uword j = h; j <= q; ++j) zf += num(j) * eHat(t - (long long)j);
+      double acc = zf;
+      for (arma::uword k = 1; k <= p; ++k) acc -= ar(k) * wf((arma::uword)(t - 1 - (long long)k));
+      wf(M + h - 1) = acc;
+    }
+    out.forecast = wf.tail((arma::uword)nfor);
+  }
+  return out;
 }
 
 } // namespace tf

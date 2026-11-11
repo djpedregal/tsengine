@@ -111,6 +111,11 @@ struct TFCallArgs {
   // the conditional fit of the same model (see TFResult::hessian). Empty =
   // qnpp's default start.
   mat exactHess0;
+  double invertibilityWeight = 1.0; // see ModelTFOptions::invertibilityWeight
+  bool squareRootExact = false;     // see ModelTFOptions::squareRootExact
+  FactoredNoiseFn factoredNoise;    // see ModelTFOptions::factoredNoise
+  bool exactCriteria = false;       // see ModelTFOptions::exactCriteria
+  int criterionExtraParams = 0;     // see ModelTFOptions::criterionExtraParams
   bool out = true;
   bool out2 = true;
   bool out3 = true;
@@ -132,6 +137,12 @@ struct TFResult {
   std::vector<std::string> model; // final model, with outlier terms appended
   double AIC = 0, AICc = 0, SBC = 0, HQC = 0, obj = 0;
   double infoN = 0; // sample size AIC/AICc/SBC/HQC/log-likelihood were actually computed from
+  // Fits by the exact method (or ModelTFOptions::exactCriteria): the exact
+  // likelihood's standardized prediction errors e_t / sqrt(D_t) of the
+  // differenced series, aligned with the end of y (element i at time
+  // y.n_elem - innovations.n_elem + i), NaN at missing observations; empty
+  // otherwise.
+  vec innovations;
   int convergenceFlag = 0;   // qnpp::stopCriteria code from the final optimizer stage, 0 if never estimated
   std::string convergence;   // human-readable label for convergenceFlag (see convergenceLabel() in modeltf.cpp)
   std::vector<std::string> atBound; // modelTF() with lower/upper: parameters held on a bound (see ModelTFOptions)
@@ -167,6 +178,9 @@ struct ModelTFOptions {
   OptimizerMethod optimizer = OptimizerMethod::TrustRegion;
   int infoCriterionRefN = 0; // see TFCallArgs::infoCriterionRefN
   vec lower, upper;          // see above and TFCallArgs::lower/upper
+  // Parameters held at their par0 values (positions in par; par0 required):
+  // TFCallArgs::fixedPar. Not listed in TFResult::atBound.
+  arma::uvec fixedPar;
   // false: no parameter/statistics block in `table` and no unit-root or
   // cancellation checks (TFCallArgs::out/unit) -- for callers that only use
   // the numbers, e.g. the candidates of an automatic search. Everything in
@@ -178,6 +192,64 @@ struct ModelTFOptions {
   bool covariance = true;
   bool analyticGradient = true; // see TFCallArgs::analyticGradient
   bool conditionalFirst = false; // see TFCallArgs::conditionalFirst
+  // Weight of the exact likelihood's invertibility penalty (zero in the
+  // invertible region, kappa * sum (log|r|)^2 over the MA roots inside the
+  // unit circle, kappa = 100*M). 1 (default): enough to pick the invertible
+  // one of two mirror optima of a free MA. A model whose MA can't reach its
+  // invertible mirror (an exponential-smoothing reduced form, constrained
+  // by its parameters) can have its exact-likelihood optimum just outside
+  // the invertible region; a large weight (e.g. modelETS's trigonometric
+  // types) keeps it on the boundary instead, to rounding.
+  double invertibilityWeight = 1.0;
+  // Square-root fallback for the exact likelihood and forecasts
+  // (armaExactSqrt() in auxtf.h), for noise covariances too ill-conditioned
+  // for Durbin-Levinson (several MA roots next to the unit circle at nearby
+  // frequencies, e.g. modelETS's trigonometric types with long cycles:
+  // Durbin-Levinson then gives NaN or values off by hundreds). The exact
+  // stage runs on Durbin-Levinson (analytic gradient) while its objective
+  // agrees with the square-root one (exactObjectivesAgree(), checked where
+  // the stage starts and where it ends), on the square-root objective
+  // (gradient by central differences; O(M (p+q)^2) per evaluation) from a
+  // point where it doesn't; the forecasts likewise. Fits Durbin-Levinson
+  // handles are unchanged, except that the forecast standard deviations
+  // use the exact innovation variance S/M instead of the conditional
+  // residuals' variance (which near the unit circle is inflated by the
+  // zero-presample transients, up to ~100x).
+  bool squareRootExact = false;
+  // The noise model in factored form (FactoredNoise in modelspec.h), built
+  // at the parameters (e.g. modelETS's trigonometric types: their MA roots
+  // sit next to clustered unit roots, where the expanded polynomials lose
+  // the likelihood -- see factoredExact() in auxtf.h). When set, the exact
+  // likelihood (gradient by central differences), its invertibility
+  // penalty, the exact criteria (window sums from prefix totals, missing
+  // observations' terms left out) and the exact forecasts and psi weights
+  // come from the factored form; where it fails, the other methods.
+  FactoredNoiseFn factoredNoise;
+  // The log-likelihood, AIC/AICc/SBC/HQC, residual variance and R2 of a fit
+  // by the exact method (EML) come from the exact likelihood: its
+  // prediction-error decomposition, each term t the error of predicting the
+  // differenced series w_t from w_1..w_{t-1} (equivalently y_t from all of
+  // y's past, with unit Jacobian) with variance sigma^2 D_t, over the
+  // differenced sample (or its last infoCriterionRefN terms; observations
+  // missing in y left out): per observation, log(sigma2) + mean(log D_t) with
+  // sigma2 = mean(e_t^2 / D_t), plus the usual penalties; for the whole
+  // sample this is the concentrated exact objective over M, without the
+  // invertibility penalty. Fits by CML (and "NONE") use the conditional
+  // residuals, as before -- unless exactCriteria is true, which evaluates
+  // the exact decomposition at their parameters instead (e.g. to re-score
+  // exact fits on a common sample without refitting). Since every term is
+  // the prediction error of the same y_t given the same past whatever the
+  // differencing, exact criteria over a common trailing window compare
+  // models with different differencing as CML ones do, without the
+  // conditional residuals' zero-presample transients (large near the unit
+  // circle).
+  bool exactCriteria = false;
+  // Extra parameters counted in AIC/AICc/SBC/HQC beyond the estimated ones
+  // (e.g. modelETS's trigonometric types count each cycle's initial
+  // states). Only in a fit that estimates: a fit evaluated without
+  // estimation counts no parameters at all (see penalizeCriteria()), and
+  // its caller adds these with the others.
+  int criterionExtraParams = 0;
 };
 
 TFResult modelTF(const vec &y, const ModelTFOptions &opts);

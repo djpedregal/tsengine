@@ -26,6 +26,7 @@
  * strings (unbalanced parentheses, text between factors, unknown
  * functions, ...) throw std::invalid_argument instead of being misread.
  ************************************/
+#include <complex>
 #include <functional>
 #include <string>
 #include <vector>
@@ -73,10 +74,41 @@ struct ComponentSpec {
   PolyExpr denominator;
 };
 
+// The noise model Theta(B) ma(B) / (Delta(B) ar(B)) in factored form, for
+// the exact likelihood without multiplying the polynomials out
+// (factoredExact() in auxtf.h): Theta(B) = det(I - A*B) (so Theta's inverse
+// roots are A's eigenvalues); Delta(B) = diffOperator, the product of
+// diffFactors, each a unit-root factor (1-B, 1+B or 1-2cos(l)B+B^2) with
+// its inverse root on the unit circle (for a quadratic, the one with
+// positive imaginary part); ma(B) an extra MA factor and ar(B) a stationary
+// AR factor (both with constant term 1, of low degree: their roots are
+// computed from the coefficients; {1} when absent).
+struct FactoredNoise {
+  mat A;
+  std::vector<Poly> diffFactors;
+  std::vector<std::complex<double>> diffRoots;
+  Poly ma = Poly({1.0});
+  Poly ar = Poly({1.0});
+};
+// Builds the factored form at the parameters x (false: not available there).
+using FactoredNoiseFn = std::function<bool(const vec &x, FactoredNoise &out)>;
+
 struct ModelSpec {
   std::vector<ComponentSpec> components; // one per model{} element
   std::vector<std::string> paramNames;   // in x-index order
   Poly diffOperator;                     // from components[0].denominator
+  // Multiplies the exact likelihood's invertibility penalty (see
+  // invertibilityPenalty() in auxtf.cpp); set from
+  // ModelTFOptions::invertibilityWeight, 1 after parseModel().
+  double invertibilityWeight = 1.0;
+  // The exact likelihood by the square-root factorization instead of
+  // Durbin-Levinson (ModelTFOptions::squareRootExact); false after
+  // parseModel().
+  bool squareRootExact = false;
+  // The noise model's factored form (ModelTFOptions::factoredNoise): when
+  // set, the exact likelihood, criteria and forecasts use it; empty after
+  // parseModel().
+  FactoredNoiseFn factoredNoise;
   int nPar() const { return (int)paramNames.size(); }
 };
 

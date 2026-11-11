@@ -1,9 +1,12 @@
 #include "modelets.h"
+#include "auxtf.h"
 #include "hannanrissanen.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <complex>
+#include <cstdlib>
 #include <iomanip>
 #include <map>
 #include <numeric>
@@ -16,8 +19,9 @@ namespace {
 
 // Parses a code like "AA12": first letter
 // forced to 'A' unless it's 'D' or 'N'; second letter forced to 'A'
-// unless it's 'N'; trailing digits give the seasonal period (default
-// 12, unused by the no-seasonal types).
+// unless it's 'N' or 'T' (trigonometric); trailing digits give the
+// seasonal period (default 12, unused by the no-seasonal types, not
+// allowed for the trigonometric ones, whose cycles are an option).
 ETSType parseETSType(const std::string &codeIn, int &s) {
   std::string code = codeIn;
   for (auto &c : code) c = (char)std::toupper((unsigned char)c);
@@ -25,9 +29,12 @@ ETSType parseETSType(const std::string &codeIn, int &s) {
     throw std::invalid_argument("modelETS: model type code must have at least 2 characters (e.g. \"AA12\")");
   char c1 = code[0], c2 = code[1];
   if (c1 != 'D' && c1 != 'N') c1 = 'A';
-  if (c2 != 'N') c2 = 'A';
+  if (c2 != 'N' && c2 != 'T') c2 = 'A';
   s = 12;
+  if (c2 == 'T' && code.size() > 2)
+    throw std::invalid_argument("modelETS: a trigonometric type code has no digits (\"AT\"); its cycles come from cycles");
   if (code.size() > 2) s = std::stoi(code.substr(2));
+  if (c2 == 'T') return c1 == 'N' ? ETSType::NT : (c1 == 'A' ? ETSType::AT : ETSType::DT);
   if (c1 == 'N' && c2 == 'N') return ETSType::NN;
   if (c1 == 'A' && c2 == 'N') return ETSType::AN;
   if (c1 == 'D' && c2 == 'N') return ETSType::DN;
@@ -58,28 +65,30 @@ std::string buildReducedFormString(ETSType type, int s) {
       m << "(1+(level+slope*damp-1-damp)*B+(damp*(1-level))*B2)/(1-B)(1-damp*B)";
       break;
     case ETSType::NA:
-      // The state space's 1+(level-1)*B+(seasonal-1)*B^s+(1-level-seasonal)*B^(s+1)
+      // The state space's 1+(level-1)*B+(season1-1)*B^s+(1-level-season1)*B^(s+1)
       // over (1-B)(1-B^s), divided by (1-B):
       m << "(1";
       for (int k = 1; k <= s - 1; ++k) m << "+level*B" << (k > 1 ? std::to_string(k) : "");
-      m << "+(level+seasonal-1)*B" << s << ")/(1-B" << s << ")";
+      m << "+(level+season1-1)*B" << s << ")/(1-B" << s << ")";
       break;
     case ETSType::AA:
       m << "(1+(level+slope-1)*B+";
       for (int k = 2; k <= s - 1; ++k) m << "slope*B" << k << "+";
-      m << "(slope+seasonal-1)*B" << s << "+(1-level-seasonal)*B" << (s + 1) << ")/(1-B)(1-B" << s << ")";
+      m << "(slope+season1-1)*B" << s << "+(1-level-season1)*B" << (s + 1) << ")/(1-B)(1-B" << s << ")";
       break;
     case ETSType::DA:
       // The state space's
-      //   1+(level+slope*damp-damp-1)*B+damp*(1-level)*B^2+(seasonal-1)*B^s
-      //   +(1+damp*(1-slope-seasonal)-level-seasonal)*B^(s+1)+damp*(level+seasonal-1)*B^(s+2)
-      // over (1-B)(1-damp*B)(1-B^s), divided by (1-B). At seasonal=0 it is
+      //   1+(level+slope*damp-damp-1)*B+damp*(1-level)*B^2+(season1-1)*B^s
+      //   +(1+damp*(1-slope-season1)-level-season1)*B^(s+1)+damp*(level+season1-1)*B^(s+2)
+      // over (1-B)(1-damp*B)(1-B^s), divided by (1-B). At season1=0 it is
       // DN's Theta(B) times (1-B^s)/(1-B).
       m << "(1+(level+slope*damp-damp)*B";
       for (int k = 2; k <= s - 1; ++k) m << "+(level+slope*damp-damp*level)*B" << k;
-      m << "+(level+slope*damp-damp*level+seasonal-1)*B" << s << "+(damp*(1-level-seasonal))*B" << (s + 1)
+      m << "+(level+slope*damp-damp*level+season1-1)*B" << s << "+(damp*(1-level-season1))*B" << (s + 1)
         << ")/(1-damp*B)(1-B" << s << ")";
       break;
+    default:
+      throw std::logic_error("modelETS: internal error, trigonometric types use buildReducedFormStringTrig()");
   }
   return m.str();
 }
@@ -158,7 +167,7 @@ CoefMap coefMul(const CoefMap &a, const CoefMap &b) {
 // alphabetically by name) -- rendering coefficients in that same
 // alphabetical order would silently scramble the first-appearance
 // parameter order callers rely on (esInitialPar0General's own
-// level/slope/damp/seasonal<i> ordering, ETSResult::par's meaning, any
+// level/slope/damp/season<i> ordering, ETSResult::par's meaning, any
 // caller-supplied par0/bounds by position). `order` gives each
 // parameter's intended rank; renderCoef sorts monomials by their
 // lowest-ranked name before printing (ties within a term don't matter --
@@ -404,14 +413,14 @@ SymPoly buildThetaNA(const std::vector<int> &periods) {
     for (size_t j = 0; j < S.size(); ++j)
       if (j != i) prodOthers = symMul(prodOthers, S[j]);
     SymPoly term = symMul(symBPowPoly(periods[i]), symMul(R, prodOthers));
-    theta = symAdd(theta, symMulCoef(term, coefParam("seasonal" + std::to_string(i + 1))));
+    theta = symAdd(theta, symMulCoef(term, coefParam("season" + std::to_string(i + 1))));
   }
   return theta;
 }
 
 SymPoly buildThetaDA(const std::vector<int> &periods) {
   CoefMap c = coefSub(coefConst(1), coefParam("level"));
-  for (size_t i = 0; i < periods.size(); ++i) c = coefSub(c, coefParam("seasonal" + std::to_string(i + 1)));
+  for (size_t i = 0; i < periods.size(); ++i) c = coefSub(c, coefParam("season" + std::to_string(i + 1)));
   SymPoly R(3);
   R[0] = coefConst(1);
   R[1] = coefSub(coefConst(-1), coefParam("damp"));
@@ -432,7 +441,7 @@ SymPoly buildThetaDA(const std::vector<int> &periods) {
     for (size_t j = 0; j < S.size(); ++j)
       if (j != i) prodOthers = symMul(prodOthers, S[j]);
     SymPoly term = symMul(R, prodOthers);
-    theta = symAdd(theta, symMulCoef(term, coefParam("seasonal" + std::to_string(i + 1))));
+    theta = symAdd(theta, symMulCoef(term, coefParam("season" + std::to_string(i + 1))));
   }
   return theta;
 }
@@ -477,7 +486,7 @@ SymPoly buildThetaAA(const std::vector<int> &periods) {
     for (size_t j = 0; j < S.size(); ++j)
       if (j != i) prodOthers = symMul(prodOthers, S[j]);
     SymPoly term = symMul(symBPowPoly(periods[i]), symMul(R, prodOthers));
-    theta = symAdd(theta, symMulCoef(term, coefParam("seasonal" + std::to_string(i + 1))));
+    theta = symAdd(theta, symMulCoef(term, coefParam("season" + std::to_string(i + 1))));
   }
   return theta;
 }
@@ -506,7 +515,7 @@ std::string renderNumerator(const SymPoly &theta, const std::map<std::string, in
 // denominators share the parameter-free factor G(B) (see
 // commonAndLcmFactors), which is divided out. `order` fixes the DSL's
 // first-appearance parameter order (hence ETSResult::par's own order) to
-// level[, slope, damp], seasonal1..K -- see renderCoef's own comment for
+// level[, slope, damp], season1..K -- see renderCoef's own comment for
 // why this needs to be forced rather than left to fall out of the
 // symbolic engine's internal bookkeeping. (Dividing by G keeps it: each
 // quotient coefficient q_k depends only on Theta's coefficients up to
@@ -534,7 +543,7 @@ std::string buildReducedFormStringGeneral(ETSType type, const std::vector<int> &
     throw std::invalid_argument(
         "modelETS: seasonalPeriods with 2+ periods is only implemented for the NA, AA and DA types");
   }
-  for (size_t i = 0; i < periods.size(); ++i) order["seasonal" + std::to_string(i + 1)] = rank++;
+  for (size_t i = 0; i < periods.size(); ++i) order["season" + std::to_string(i + 1)] = rank++;
   IntPoly G;
   std::string lcm;
   commonAndLcmFactors(periods, type != ETSType::AA, G, lcm);
@@ -578,6 +587,7 @@ vec esInitialPar0(ETSType type) {
     case ETSType::NA: return vec{0.5, 0.1};
     case ETSType::AA: return vec{0.5, 0.1, 0.1};
     case ETSType::DA: return vec{0.5, 0.1, 0.9, 0.1};
+    default: break; // trigonometric: esInitialPar0Trig()
   }
   return vec{0.5};
 }
@@ -586,24 +596,24 @@ vec esInitialPar0(ETSType type) {
 
 // Which ES parameter each leading slot of `par` is, in their
 // first-appearance order in the reduced form: level[, slope][, damp],
-// seasonal (one period) or seasonal1..K (several).
-enum class ESRole { Level, Slope, Damp, Seasonal };
+// season1 (one period) or season1..K (several).
+enum class ESRole { Level, Slope, Damp, Seasonal, Cycle };
 
 struct ESSlot {
   ESRole role;
   std::string name; // natural-scale parameter name in the reduced form
 };
 
-// K = 0: a single seasonal period (parameter "seasonal"); K >= 2: one
-// "seasonal<i>" per period.
+// K = 0: a single seasonal period (parameter "season1"); K >= 2: one
+// "season<i>" per period.
 std::vector<ESSlot> esSlots(ETSType type, int K) {
   std::vector<ESSlot> v{{ESRole::Level, "level"}};
   if (type == ETSType::AN || type == ETSType::DN || type == ETSType::AA || type == ETSType::DA)
     v.push_back({ESRole::Slope, "slope"});
   if (type == ETSType::DN || type == ETSType::DA) v.push_back({ESRole::Damp, "damp"});
   if (type == ETSType::NA || type == ETSType::AA || type == ETSType::DA) {
-    if (K == 0) v.push_back({ESRole::Seasonal, "seasonal"});
-    for (int i = 1; i <= K; ++i) v.push_back({ESRole::Seasonal, "seasonal" + std::to_string(i)});
+    if (K == 0) v.push_back({ESRole::Seasonal, "season1"});
+    for (int i = 1; i <= K; ++i) v.push_back({ESRole::Seasonal, "season" + std::to_string(i)});
   }
   return v;
 }
@@ -622,10 +632,658 @@ void esRoleBox(ESRole r, double &lo, double &hi) {
   if (r == ESRole::Damp) {
     lo = 0.8;
     hi = 0.98;
+  } else if (r == ESRole::Cycle) {
+    // a trigonometric cycle's parameters are free (see modelets.h)
+    lo = -arma::datum::inf;
+    hi = arma::datum::inf;
   } else {
     lo = kEsBoundEps;
     hi = 1.0 - kEsBoundEps;
   }
+}
+
+// --- Trigonometric seasonality (types NT/AT/DT, ModelETSOptions::cycles) ---
+//
+// A cycle of period p (lambda = 2*pi/p, c = cos(lambda), s = sin(lambda))
+// has the states (s_t, s*_t) of modelets.h, updated by the ES innovation
+// d_t with the gains g = (g_1, g_2); its contribution s_{t-1} to the
+// prediction has the transfer function
+//   C(B) = B*(g_1 + (s*g_2 - c*g_1)*B) / D(B),
+//   D(B) = det(I - R*B) = 1 - 2c*B + B^2,
+// (e1' adj(I - R B) g B, R the rotation), and for p = 2 (c = -1, s = 0, a
+// single state) C(B) = g_1*B/(1+B).
+//
+// The gains come from one smoothing parameter per seasonality: cycle j is a
+// harmonic of the fundamental period m of seasonality i (p = m/k), and
+//   g_1 = (2/m)*season<i>*c,  g_2 = -(2/m)*season<i>*s  (g_1 = -season<i>/m at p = 2),
+// the phase of the standard seasonal model: an innovation moves the
+// seasonal pattern at the same season of the next periods. Then C(B) =
+// (2/m)*season<i>*B*(c - B)/D(B) (-(season<i>/m)*B/(1+B) at p = 2), and
+// with every harmonic of m, sum_k C_k(B) = season<i>*(B^m/(1-B^m) -
+// (1/m)*B/(1-B)): NT with all the harmonics of m and (level, season1) is
+// NA with period m and (level - season1/m, season1), the same model. The
+// harmonics of a seasonality are those with period above the next smaller
+// fundamental period (with {24, 168}: 168/k for k = 1..6, 24/k for k =
+// 1..12), so each cycle belongs to one seasonality.
+//
+// With the trend part's own reduced form N(B)/T(B) (NN: (1+(level-1)B)/(1-B), AN,
+// DN as above), y_t = [N/T + sum_j C_j] d_t, so
+//   Theta(B) = N(B) prod_j D_j(B) + sum_j Cnum_j(B) T(B) prod_{k!=j} D_k(B)
+// over T(B) prod_j D_j(B); D_j has its roots on the unit circle, so it is
+// differenced out like 1-B^s (modelspec's isDifferenceFactor()). No factor
+// is common to Theta and the denominator for generic parameters (Theta(1)
+// = N(1) prod D_j(1) != 0, and Theta at a root of D_j is Cnum_j T prod D_k
+// there). The coefficients are real (cosines), so the symbolic engine below
+// is the integer one with double coefficients; numbers are written in fixed
+// notation (the DSL reads no exponents), and terms below 1e-13 of the
+// largest coefficient (rounding of exact cancellations) are dropped.
+
+bool isTrigEtsType(ETSType type) { return type == ETSType::NT || type == ETSType::AT || type == ETSType::DT; }
+
+void validateCycles(const std::vector<double> &cycles) {
+  if (cycles.empty())
+    throw std::invalid_argument("modelETS: the trigonometric types (NT, AT, DT) need at least one cycle period (cycles)");
+  for (size_t i = 0; i < cycles.size(); ++i) {
+    if (!std::isfinite(cycles[i]) || cycles[i] < 2.0)
+      throw std::invalid_argument("modelETS: every cycle period must be a number >= 2");
+    for (size_t j = 0; j < i; ++j)
+      if (std::fabs(cycles[i] - cycles[j]) <= 1e-9 * cycles[i])
+        throw std::invalid_argument("modelETS: cycles must not contain repeated periods");
+  }
+}
+
+// a cycle at the Nyquist frequency (period 2) has one state
+bool isNyquistCycle(double p) { return std::fabs(p - 2.0) < 1e-12; }
+
+// Number of states of a cycle (two, one at period 2): its initial values,
+// counted as parameters by the criteria (ModelTFOptions::criterionExtraParams).
+int cycleStateCount(double p) { return isNyquistCycle(p) ? 1 : 2; }
+int cycleStateCount(const std::vector<double> &cycles) {
+  int k = 0;
+  for (double p : cycles) k += cycleStateCount(p);
+  return k;
+}
+
+// The fundamental periods of a trigonometric type (ModelETSOptions::
+// harmonicsOf), validated and sorted.
+std::vector<double> sortedFundamentals(const std::vector<double> &fundamentals) {
+  if (fundamentals.empty())
+    throw std::invalid_argument(
+        "modelETS: the trigonometric types need the periods of their seasonalities (harmonicsOf)");
+  std::vector<double> f = fundamentals;
+  for (size_t i = 0; i < f.size(); ++i) {
+    if (!std::isfinite(f[i]) || f[i] < 2.0)
+      throw std::invalid_argument("modelETS: every period in harmonicsOf must be a number >= 2");
+    for (size_t j = 0; j < i; ++j)
+      if (std::fabs(f[i] - f[j]) <= 1e-9 * f[i])
+        throw std::invalid_argument("modelETS: harmonicsOf must not contain repeated periods");
+  }
+  std::sort(f.begin(), f.end());
+  return f;
+}
+
+// The harmonics of seasonality i of the sorted fundamentals f: m/k, k = 1,
+// 2, ..., while the period is at least 2 and, for i > 0, above f[i-1]
+// (period 2 exactly 2).
+std::vector<double> harmonicsOfSeason(const std::vector<double> &f, size_t i) {
+  std::vector<double> out;
+  const double m = f[i];
+  const int K = (int)std::floor(m / 2.0 + 1e-9);
+  for (int k = 1; k <= K; ++k) {
+    double c = m / k;
+    if (i > 0 && c <= f[i - 1] * (1.0 + 1e-9)) break;
+    if (std::fabs(c - 2.0) < 1e-9) c = 2.0;
+    out.push_back(c);
+  }
+  return out;
+}
+
+// The cycles of a trigonometric type and the seasonality each belongs to.
+struct TrigLayout {
+  std::vector<double> cycles;       // in the order given
+  std::vector<double> fundamentals; // sorted
+  std::vector<size_t> season;       // per cycle: its seasonality (index into fundamentals)
+  std::vector<size_t> present;      // the seasonalities with a cycle, increasing
+};
+
+TrigLayout trigLayout(const std::vector<double> &cycles, const std::vector<double> &fundamentals) {
+  TrigLayout L;
+  L.fundamentals = sortedFundamentals(fundamentals);
+  validateCycles(cycles);
+  L.cycles = cycles;
+  for (double p : cycles) {
+    bool found = false;
+    for (size_t i = 0; i < L.fundamentals.size() && !found; ++i)
+      for (double h : harmonicsOfSeason(L.fundamentals, i))
+        if (std::fabs(h - p) <= 1e-8 * p) {
+          L.season.push_back(i);
+          found = true;
+          break;
+        }
+    if (!found) {
+      std::ostringstream m;
+      m << "modelETS: the cycle of period " << std::setprecision(10) << p
+        << " is not a harmonic of a seasonal period (harmonicsOf): each seasonal period m has the harmonics m/k "
+           "of period at least 2 and above the next smaller seasonal period";
+      throw std::invalid_argument(m.str());
+    }
+  }
+  for (size_t i = 0; i < L.fundamentals.size(); ++i)
+    if (std::find(L.season.begin(), L.season.end(), i) != L.season.end()) L.present.push_back(i);
+  return L;
+}
+
+std::string seasonParamName(size_t i) { return "season" + std::to_string(i + 1); }
+
+std::vector<ESSlot> esSlotsTrig(ETSType type, const TrigLayout &L) {
+  std::vector<ESSlot> v{{ESRole::Level, "level"}};
+  if (type == ETSType::AT || type == ETSType::DT) v.push_back({ESRole::Slope, "slope"});
+  if (type == ETSType::DT) v.push_back({ESRole::Damp, "damp"});
+  for (size_t i : L.present) v.push_back({ESRole::Cycle, seasonParamName(i)});
+  return v;
+}
+
+// The gains (g_1, g_2) of cycle j per unit of its seasonality's parameter
+// (see above).
+void cycleGainsPerUnit(const TrigLayout &L, size_t j, double &a1, double &a2);
+
+// (coefficients in double-double, see tfcommon.h: Theta multiplies out
+// every cycle's 1-2cB+B^2, which cancel heavily for nearby frequencies)
+using RCoef = std::map<Monomial, DoubleDouble>;
+using RPoly = std::vector<RCoef>; // index i = coefficient of B^i
+
+RCoef rConst(double c) { return c == 0.0 ? RCoef{} : RCoef{{Monomial{}, DoubleDouble(c)}}; }
+RCoef rParam(const std::string &name, double c = 1.0) { return RCoef{{Monomial{name}, DoubleDouble(c)}}; }
+RCoef rAdd(const RCoef &a, const RCoef &b) {
+  RCoef r = a;
+  for (auto &kv : b) r[kv.first] = r[kv.first] + kv.second;
+  return r;
+}
+RCoef rMul(const RCoef &a, const RCoef &b) {
+  RCoef r;
+  for (auto &ka : a)
+    for (auto &kb : b) {
+      DoubleDouble &t = r[monomialMul(ka.first, kb.first)];
+      t = t + ka.second * kb.second;
+    }
+  return r;
+}
+// the largest |coefficient| of any monomial of p
+double rpMaxAbs(const std::vector<RCoef> &p) {
+  double m = 0.0;
+  for (auto &cf : p)
+    for (auto &kv : cf) m = std::max(m, std::fabs(kv.second.value()));
+  return m;
+}
+RPoly rpAdd(const RPoly &a, const RPoly &b) {
+  RPoly r(std::max(a.size(), b.size()));
+  for (size_t i = 0; i < a.size(); ++i) r[i] = rAdd(r[i], a[i]);
+  for (size_t i = 0; i < b.size(); ++i) r[i] = rAdd(r[i], b[i]);
+  return r;
+}
+RPoly rpMul(const RPoly &a, const RPoly &b) {
+  if (a.empty() || b.empty()) return {};
+  RPoly r(a.size() + b.size() - 1);
+  for (size_t i = 0; i < a.size(); ++i)
+    for (size_t j = 0; j < b.size(); ++j)
+      if (!a[i].empty() && !b[j].empty()) r[i + j] = rAdd(r[i + j], rMul(a[i], b[j]));
+  return r;
+}
+RPoly rpNumeric(const vec &p) {
+  RPoly r(p.n_elem);
+  for (arma::uword i = 0; i < p.n_elem; ++i) r[i] = rConst(p(i));
+  return r;
+}
+
+// fixed notation, trailing zeros trimmed (the DSL reads digits and '.'
+// only), with 17 significant digits also below 1 (17 decimals left 3e-12
+// with 6)
+std::string fmtDslNumber(double a) {
+  std::ostringstream o;
+  int decimals = 17;
+  if (a != 0.0 && std::fabs(a) < 1.0) decimals = std::min(17 + (int)std::ceil(-std::log10(std::fabs(a))), 340);
+  o << std::fixed << std::setprecision(decimals) << a;
+  std::string s = o.str();
+  if (s.find('.') != std::string::npos) {
+    while (!s.empty() && s.back() == '0') s.pop_back();
+    if (!s.empty() && s.back() == '.') s.pop_back();
+  }
+  return s;
+}
+
+// A real coefficient as a DSL expression, monomials by their lowest-ranked
+// name (renderCoef's rule, so first appearance follows `order`). `zeros`:
+// names appended as "0*name" terms at their rank, to place a parameter's
+// first appearance (see buildReducedFormStringTrig).
+std::string renderRCoef(const RCoef &c, const std::map<std::string, int> &order, double tiny,
+                        const std::vector<std::string> &zeros = {}) {
+  auto rankOf = [&](const std::string &name) {
+    auto it = order.find(name);
+    return it == order.end() ? (int)order.size() : it->second;
+  };
+  struct Item {
+    int rank;
+    bool neg;
+    std::string text;
+  };
+  std::vector<Item> items;
+  for (auto &kv : c) {
+    double v = kv.second.value();
+    if (std::fabs(v) <= tiny) continue;
+    Monomial m = kv.first;
+    std::stable_sort(m.begin(), m.end(), [&](const std::string &a, const std::string &b) { return rankOf(a) < rankOf(b); });
+    int rank = (int)order.size();
+    for (auto &nm : m) rank = std::min(rank, rankOf(nm));
+    double a = std::fabs(v);
+    std::string text;
+    if (m.empty() || a != 1.0) text = fmtDslNumber(a);
+    for (auto &nm : m) text += (text.empty() ? "" : "*") + nm;
+    items.push_back({rank, v < 0, text});
+  }
+  for (auto &nm : zeros) items.push_back({rankOf(nm), false, "0*" + nm});
+  std::stable_sort(items.begin(), items.end(), [](const Item &a, const Item &b) { return a.rank < b.rank; });
+  std::string out;
+  for (size_t i = 0; i < items.size(); ++i) out += (items[i].neg ? "-" : (i == 0 ? "" : "+")) + items[i].text;
+  return out.empty() ? "0" : out;
+}
+
+// "(1-1.7320508075688772*B+B2)" / "(1+B)": a cycle's D(B), with
+// coefficients within 1e-12 of an integer written as integers (so that
+// e.g. p = 4, 1+B^2, takes modelspec's exact cyclotomic path).
+std::string renderNumericFactor(const vec &d) {
+  std::ostringstream m;
+  m << "(1";
+  for (arma::uword k = 1; k < d.n_elem; ++k) {
+    double v = d(k);
+    if (std::fabs(v - std::round(v)) < 1e-12) v = std::round(v);
+    if (v == 0.0) continue;
+    m << (v < 0 ? "-" : "+");
+    if (std::fabs(std::fabs(v) - 1.0) > 0) m << fmtDslNumber(std::fabs(v)) << "*";
+    m << "B";
+    if (k > 1) m << k;
+  }
+  m << ")";
+  return m.str();
+}
+
+// cos/sin of a cycle's frequency, with the exact values at quarter turns
+void cycleCosSin(double p, double &c, double &s) {
+  const double lambda = 2.0 * arma::datum::pi / p;
+  c = std::cos(lambda);
+  s = std::sin(lambda);
+  if (std::fabs(c) < 1e-15) c = 0.0;
+  if (std::fabs(s) < 1e-15) s = 0.0;
+  if (std::fabs(std::fabs(c) - 1.0) < 1e-15) c = c > 0 ? 1.0 : -1.0;
+}
+
+// (a coefficient within 1e-12 of an integer is that integer, as
+// renderNumericFactor() writes it, so the reduced form's numerator is built
+// with the same denominator the string has: 2cos(2pi/6) = 1.0000000000000002
+// is 1)
+vec cycleDenominator(double p) {
+  double c, s;
+  cycleCosSin(p, c, s);
+  if (isNyquistCycle(p)) return vec{1.0, 1.0};
+  double b = -2.0 * c;
+  if (std::fabs(b - std::round(b)) < 1e-12) b = std::round(b);
+  return vec{1.0, b, 1.0};
+}
+
+void cycleGainsPerUnit(const TrigLayout &L, size_t j, double &a1, double &a2) {
+  const double p = L.cycles[j], m = L.fundamentals[L.season[j]];
+  if (isNyquistCycle(p)) {
+    a1 = -1.0 / m;
+    a2 = 0.0;
+    return;
+  }
+  double c, s;
+  cycleCosSin(p, c, s);
+  a1 = 2.0 * c / m;
+  a2 = -2.0 * s / m;
+}
+
+// Starting values of a trigonometric type: level 0.5, slope 0.1, damp 0.9
+// as for the other types, and each seasonality's parameter 0.1 (the
+// standard seasonal types' seed) with the sign that keeps the reduced form
+// invertible. With small seasonal parameters Theta's roots sit next to
+// D_j's, z_j = e^(i*lambda_j), on the unit circle; to first order the root
+// moves by
+//   dz = -Cnum_j(z_j) T(z_j) / (N(z_j) D_j'(z_j))
+// (the other cycles' factors cancel), and it leaves the circle outwards,
+// invertible, when Re(dz * conj(z_j)) > 0. Cnum_j is the seasonality's
+// parameter times a fixed polynomial, so each cycle asks for a sign; the
+// seed takes that of their sum, weighted by how far each root moves.
+vec esInitialPar0Trig(ETSType type, const TrigLayout &L) {
+  using cx = std::complex<double>;
+  const double level = 0.5, slope = 0.1, damp = 0.9;
+  vec N, T;
+  if (type == ETSType::NT) {
+    N = {1.0, level - 1.0};
+    T = {1.0, -1.0};
+  } else if (type == ETSType::AT) {
+    N = {1.0, level + slope - 2.0, 1.0 - level};
+    T = {1.0, -2.0, 1.0};
+  } else {
+    N = {1.0, level + slope * damp - 1.0 - damp, damp * (1.0 - level)};
+    T = {1.0, -1.0 - damp, damp};
+  }
+  auto polyAt = [](const vec &p, cx z) {
+    cx v = 0.0, zk = 1.0;
+    for (arma::uword k = 0; k < p.n_elem; ++k, zk *= z) v += p(k) * zk;
+    return v;
+  };
+  std::vector<double> start{level};
+  if (type == ETSType::AT || type == ETSType::DT) start.push_back(slope);
+  if (type == ETSType::DT) start.push_back(damp);
+  for (size_t i : L.present) {
+    double w = 0.0;
+    for (size_t j = 0; j < L.cycles.size(); ++j) {
+      if (L.season[j] != i) continue;
+      const double p = L.cycles[j];
+      double c, s, a1, a2;
+      cycleCosSin(p, c, s);
+      cycleGainsPerUnit(L, j, a1, a2);
+      const bool nyq = isNyquistCycle(p);
+      const cx z = nyq ? cx(-1.0, 0.0) : cx(c, s);
+      const cx Dprime = nyq ? cx(1.0, 0.0) : cx(-2.0 * c, 0.0) + 2.0 * z;
+      const cx k = -polyAt(T, z) / (polyAt(N, z) * Dprime);
+      // Cnum_j(z) per unit: z*(a1 + (s*a2 - c*a1)*z) (a1*z at p = 2)
+      const cx cnum = nyq ? a1 * z : z * (a1 + (s * a2 - c * a1) * z);
+      w += std::real(k * cnum * std::conj(z));
+    }
+    start.push_back(w >= 0 ? 0.1 : -0.1);
+  }
+  return vec(start);
+}
+
+void pacfToCoef(const vec &r, vec &phi, mat &D); // ARMA errors' coordinates (below)
+
+// The reduced form of a trigonometric type in factored form
+// (ModelTFOptions::factoredNoise, FactoredNoise in modelspec.h): Theta(B) =
+// det(I - A B) with A = F - g w', the transition of the trend and cycle
+// states (each cycle's rotation [c s; -s c], [-1] at p = 2) minus the gains
+// g times the observation row w -- by the matrix determinant lemma
+// det(I - A B) = det(I - F B) (1 + B w'(I - F B)^{-1} g) = T(B) prod D_j(B)
+// (N/T + sum_j C_j/D_j), the numerator of the partial fractions above.
+// Trend: NT F = 1, w = 1, g = level; AT F = [1 1; 0 1], w = (1, 1), g =
+// (level, slope); DT F = [1 damp; 0 damp], w = (1, damp), g = (level,
+// slope) (det(I - F B) = (1-B)(1-damp B)). Delta's factors: the trend's
+// unit roots (1-B, twice for AT) and every cycle's D_j; DT's (1 - damp B)
+// is the stationary AR factor, times the ARMA errors' AR; the errors' MA
+// is the extra MA factor. x: the ES slots (level[, slope][, damp],
+// season<i>; `bounded`: slope = level * slope_r), then, with ARMA(P, Q)
+// errors, the MA and the AR partial autocorrelations (ma = -phi(MA), ar =
+// phi(AR), see pacfToCoef()).
+FactoredNoiseFn trigFactoredNoise(ETSType type, const TrigLayout &L, bool bounded, int P = 0, int Q = 0) {
+  return [type, L, bounded, P, Q](const vec &x, FactoredNoise &fn) -> bool {
+    if (type != ETSType::NT && type != ETSType::AT && type != ETSType::DT) return false;
+    const bool hasSlope = type != ETSType::NT, damped = type == ETSType::DT;
+    const arma::uword nt = hasSlope ? 2 : 1;                       // trend states
+    const arma::uword ns = nt + (damped ? 1 : 0);                  // trend slots
+    const arma::uword n0 = ns + L.present.size();                 // ES slots
+    if (x.n_elem < n0 + (arma::uword)(P + Q)) return false;
+    const double level = x(0), slope = hasSlope ? (bounded ? x(0) * x(1) : x(1)) : 0.0;
+    const double damp = damped ? x(2) : 1.0;
+    std::vector<double> seasonOf(L.fundamentals.size(), 0.0);
+    for (size_t k = 0; k < L.present.size(); ++k) seasonOf[L.present[k]] = x(ns + k);
+    arma::uword q = nt;
+    for (double p : L.cycles) q += isNyquistCycle(p) ? 1 : 2;
+    mat F(q, q, arma::fill::zeros);
+    vec g(q, arma::fill::zeros), w(q, arma::fill::zeros);
+    fn.diffFactors.clear();
+    fn.diffRoots.clear();
+    fn.ar = Poly({1.0});
+    fn.ma = Poly({1.0});
+    F(0, 0) = 1.0;
+    g(0) = level;
+    w(0) = 1.0;
+    fn.diffFactors.push_back(Poly({1.0, -1.0}));
+    fn.diffRoots.push_back(1.0);
+    if (hasSlope) {
+      F(0, 1) = damp;
+      F(1, 1) = damp;
+      g(1) = slope;
+      w(1) = damp;
+      if (damped) {
+        fn.ar = Poly({1.0, -damp});
+      } else {
+        fn.diffFactors.push_back(Poly({1.0, -1.0}));
+        fn.diffRoots.push_back(1.0);
+      }
+    }
+    arma::uword i = nt;
+    for (size_t j = 0; j < L.cycles.size(); ++j) {
+      const double p = L.cycles[j], s = seasonOf[L.season[j]];
+      double a1, a2;
+      cycleGainsPerUnit(L, j, a1, a2);
+      if (isNyquistCycle(p)) {
+        F(i, i) = -1.0;
+        g(i) = a1 * s;
+        w(i) = 1.0;
+        fn.diffFactors.push_back(Poly({1.0, 1.0}));
+        fn.diffRoots.push_back(-1.0);
+        i += 1;
+      } else {
+        double c, sn;
+        cycleCosSin(p, c, sn);
+        F(i, i) = c;
+        F(i, i + 1) = sn;
+        F(i + 1, i) = -sn;
+        F(i + 1, i + 1) = c;
+        g(i) = a1 * s;
+        g(i + 1) = a2 * s;
+        w(i) = 1.0;
+        fn.diffFactors.push_back(cycleDenominator(p));
+        fn.diffRoots.push_back(std::complex<double>(c, sn));
+        i += 2;
+      }
+    }
+    fn.A = F - g * w.t();
+    // ARMA errors: (1 + ma_1 B + ...) = 1 - phi_1(MA) B - ..., and
+    // (1 - ar_1 B - ...) = 1 - phi_1(AR) B - ...
+    vec phi;
+    mat D;
+    if (Q > 0) {
+      pacfToCoef(x.subvec(n0, n0 + Q - 1), phi, D);
+      fn.ma = arma::join_cols(vec({1.0}), vec(-phi));
+    }
+    if (P > 0) {
+      pacfToCoef(x.subvec(n0 + Q, n0 + Q + P - 1), phi, D);
+      fn.ar = arma::conv(fn.ar, Poly(arma::join_cols(vec({1.0}), vec(-phi))));
+    }
+    return true;
+  };
+}
+
+// Starting values for NT/AT/DT by the factored exact likelihood: the
+// default seed (esInitialPar0Trig) is rarely invertible with long clustered
+// cycles (half-hourly demand, 12 weeks, {336/(1:3), 48/(1:10)}: none of the
+// four sign combinations of AT at (0.5, 0.1)), and the optimizer can't leave
+// a point where the likelihood is not computable. Coordinate search, two
+// sweeps, over level {0.1, 0.3, 0.5, 0.7, 0.9}, slope/level {1e-4, 1e-3,
+// 0.01, 0.1}, damp {0.8, 0.9, 0.98} and each seasonality's parameter (m/2) *
+// {-0.1, -0.01, 0.001, 0.005, 0.02, 0.1, 0.3} (the gains per cycle
+// 2*season/m: the optimum on that series had weekly 35-60, daily
+// 0.11-0.14), on y with its gaps interpolated linearly, no inputs and white
+// noise errors; only invertible points count. Only when `start` itself is
+// not usable (not invertible, or its likelihood not computable): the search
+// leaves the inputs out, and with a level-shift input on log airpas (NT,
+// six harmonics) it moved a good default seed to a worse local optimum
+// (log-likelihood 225.4 against 229.6). Natural coordinates (the ES slots);
+// returns `start` when no point of the search is computable.
+vec trigSeedSearch(const vec &yIn, ETSType type, const TrigLayout &L, const vec &start) {
+  FactoredNoiseFn f = trigFactoredNoise(type, L, false);
+  vec y = yIn;
+  {
+    arma::uvec ok = arma::find_finite(y);
+    if (ok.n_elem < 2) return start;
+    for (arma::uword t = 0; t < y.n_elem; ++t) {
+      if (std::isfinite(y(t))) continue;
+      arma::uvec after = arma::find(ok > t, 1);
+      if (after.is_empty()) y(t) = y(ok(ok.n_elem - 1));
+      else if (after(0) == 0) y(t) = y(ok(0));
+      else {
+        arma::uword a = ok(after(0) - 1), b = ok(after(0));
+        y(t) = y(a) + (y(b) - y(a)) * (double)(t - a) / (double)(b - a);
+      }
+    }
+  }
+  auto objective = [&](const vec &p) -> double {
+    FactoredNoise fn;
+    if (!f(p, fn)) return arma::datum::inf;
+    FactoredExactOut o = factoredExact(y, fn);
+    return (o.ok && o.maxRho < 1.0) ? o.obj : arma::datum::inf;
+  };
+  const bool hasSlope = type != ETSType::NT, damped = type == ETSType::DT;
+  const arma::uword ns = (hasSlope ? 2 : 1) + (damped ? 1 : 0);
+  const std::vector<double> levels{0.1, 0.3, 0.5, 0.7, 0.9}, slopeRatios{1e-4, 1e-3, 0.01, 0.1},
+      damps{0.8, 0.9, 0.98}, gains{-0.1, -0.01, 0.001, 0.005, 0.02, 0.1, 0.3};
+  auto seasonScale = [&](size_t k) { return L.fundamentals[L.present[k]] / 2.0; };
+  vec best = start;
+  double fb = objective(best);
+  if (std::isfinite(fb)) return start;
+  for (double lv : levels) {
+    vec p = start;
+    p(0) = lv;
+    if (hasSlope) p(1) = 1e-3 * lv;
+    for (size_t k = 0; k < L.present.size(); ++k) p(ns + k) = 0.005 * seasonScale(k);
+    double v = objective(p);
+    if (v < fb) {
+      fb = v;
+      best = p;
+    }
+  }
+  if (!std::isfinite(fb)) return start;
+  for (int sweep = 0; sweep < 2; ++sweep) {
+    for (arma::uword c = 0; c < best.n_elem && c < ns + L.present.size(); ++c) {
+      std::vector<double> grid;
+      if (c == 0) grid = levels;
+      else if (hasSlope && c == 1)
+        for (double r : slopeRatios) grid.push_back(r * best(0));
+      else if (damped && c == 2)
+        grid = damps;
+      else
+        for (double gn : gains) grid.push_back(gn * seasonScale(c - ns));
+      for (double v : grid) {
+        vec p = best;
+        p(c) = v;
+        double fv = objective(p);
+        if (fv < fb) {
+          fb = fv;
+          best = p;
+        }
+      }
+    }
+  }
+  return best;
+}
+
+// The reduced form of a trigonometric type (see the comment above). The
+// seasonal parameters first appear in the B^1 coefficient (a "0*season<i>"
+// term is added there, as a cycle of period 4 has no B^1 term), which keeps
+// par in level[, slope][, damp], season<i> order (i increasing);
+// stripSeasonZeroTerms() removes it from what the table shows.
+std::string buildReducedFormStringTrig(ETSType type, const TrigLayout &L) {
+  std::map<std::string, int> order;
+  int rank = 0;
+  order["level"] = rank++;
+  // N(B) and T(B) of the trend part
+  RPoly N, T;
+  std::string trendDen;
+  if (type == ETSType::NT) {
+    N = {rConst(1), rAdd(rParam("level"), rConst(-1))};
+    T = {rConst(1), rConst(-1)};
+    trendDen = "(1-B)";
+  } else if (type == ETSType::AT) {
+    order["slope"] = rank++;
+    N = {rConst(1), rAdd(rAdd(rParam("level"), rParam("slope")), rConst(-2)), rAdd(rConst(1), rParam("level", -1))};
+    T = {rConst(1), rConst(-2), rConst(1)};
+    trendDen = "(1-B)(1-B)";
+  } else {
+    order["slope"] = rank++;
+    order["damp"] = rank++;
+    RCoef sd = rMul(rParam("slope"), rParam("damp"));
+    N = {rConst(1), rAdd(rAdd(rAdd(rParam("level"), sd), rConst(-1)), rParam("damp", -1)),
+         rAdd(rParam("damp"), rMul(rParam("damp", -1), rParam("level")))};
+    T = {rConst(1), rAdd(rConst(-1), rParam("damp", -1)), rParam("damp")};
+    trendDen = "(1-B)(1-damp*B)";
+  }
+  std::vector<std::string> zeros;
+  for (size_t i : L.present) {
+    order[seasonParamName(i)] = rank++;
+    zeros.push_back(seasonParamName(i));
+  }
+
+  const size_t K = L.cycles.size();
+  std::vector<vec> D(K);
+  std::vector<RPoly> Cnum(K);
+  for (size_t j = 0; j < K; ++j) {
+    const double p = L.cycles[j];
+    D[j] = cycleDenominator(p);
+    double c, s, a1, a2;
+    cycleCosSin(p, c, s);
+    cycleGainsPerUnit(L, j, a1, a2);
+    const std::string g = seasonParamName(L.season[j]);
+    if (isNyquistCycle(p)) {
+      Cnum[j] = {RCoef{}, rParam(g, a1)};
+    } else {
+      // B*(g_1 + (s*g_2 - c*g_1)*B), g = (a1, a2)*season<i>
+      Cnum[j] = {RCoef{}, rParam(g, a1), rParam(g, s * a2 - c * a1)};
+    }
+  }
+  // scale: the largest coefficient of any partial product, whose
+  // double-double rounding (~1e-32 of it) is what exact cancellations
+  // leave behind
+  double scale = 1.0;
+  RPoly theta = N;
+  for (size_t j = 0; j < K; ++j) {
+    theta = rpMul(theta, rpNumeric(D[j]));
+    scale = std::max(scale, rpMaxAbs(theta));
+  }
+  for (size_t j = 0; j < K; ++j) {
+    RPoly term = rpMul(Cnum[j], T);
+    for (size_t k = 0; k < K; ++k)
+      if (k != j) {
+        term = rpMul(term, rpNumeric(D[k]));
+        scale = std::max(scale, rpMaxAbs(term));
+      }
+    theta = rpAdd(theta, term);
+  }
+  // terms below this are rounding of exact cancellations (with plain
+  // doubles the cut was 1e-13 of the largest coefficient, and the
+  // rounding it left in the kept ones moved the likelihood by hundreds)
+  const double tiny = 1e-28 * scale;
+  if (theta.empty() || std::fabs(theta[0][Monomial{}].value() - 1.0) > 1e-12 || theta[0].size() != 1)
+    throw std::logic_error("modelETS: internal error building the trigonometric reduced form (Theta(0) != 1)");
+
+  std::ostringstream m;
+  m << "(1";
+  for (size_t k = 1; k < theta.size(); ++k) {
+    std::string coef = renderRCoef(theta[k], order, tiny, k == 1 ? zeros : std::vector<std::string>{});
+    if (coef == "0") continue;
+    m << "+(" << coef << ")*B";
+    if (k > 1) m << k;
+  }
+  m << ")/" << trendDen;
+  for (size_t j = 0; j < K; ++j) m << renderNumericFactor(D[j]);
+  return m.str();
+}
+
+// The reduced form as the table shows it: without buildReducedFormStringTrig's
+// "+0*season<i>" ordering terms.
+std::string stripSeasonZeroTerms(const std::string &s) {
+  std::string out;
+  size_t i = 0;
+  while (i < s.size()) {
+    if (s.compare(i, 9, "+0*season") == 0) {
+      size_t j = i + 9;
+      while (j < s.size() && (std::isalnum((unsigned char)s[j]) || s[j] == '_')) ++j;
+      i = j;
+    } else {
+      out += s[i++];
+    }
+  }
+  return out;
 }
 
 // Replaces whole-identifier occurrences of `word` in `s` by `by`.
@@ -655,7 +1313,7 @@ std::string replaceIdentifier(const std::string &s, const std::string &word, con
 // seasonal_1+...+seasonal_K = (1-level)*(1-prod(1-r_i)) < 1-level. With a
 // single seasonal parameter this is seasonal = (1-level)*seasonal_r.
 // First-appearance order is unchanged (level, slope_r, [damp],
-// seasonal*_r...): each r_j enters only through seasonal_i with i >= j,
+// season*_r...): each r_j enters only through seasonal_i with i >= j,
 // and the seasonal parameters first appear in slot order (checked by the
 // caller).
 std::string boundedReducedForm(const std::string &natural, const std::vector<ESSlot> &slots) {
@@ -930,6 +1588,74 @@ std::string rewriteParamTable(const std::string &table, const std::vector<std::s
   return out;
 }
 
+// The trigonometric types' seasonal rows of a report table in gain units.
+// season<i> is on the scale of the standard seasonal parameter (see
+// cycleGainsPerUnit()), which only applies with every harmonic of m: with
+// a few of them it takes values far above 1 for moderate gains (taylor,
+// AT{336,168,48,24}: season2 = 90, gain 0.54). Its row shows instead the
+// gain of its cycles, |g| = (2/m)*season<i> with its sign ((1/m)*season<i>
+// when its only cycle is period 2, which takes half the others' gain
+// anyway), the standard error and |gradient| on that scale (the T-TEST is
+// the same); par keeps season<i>. The rows are rebuilt from the table's
+// own tokens ("at bound" is one), the header as it was.
+std::string seasonRowsAsGains(const std::string &table, const TrigLayout &L, const std::vector<ESSlot> &slots,
+                              const vec &par, const mat &covpar, const vec &grad) {
+  size_t hdr = table.find("\nPARAM");
+  if (hdr == std::string::npos) return table;
+  size_t hdrEnd = table.find('\n', hdr + 1);
+  size_t rowsStart = hdrEnd;
+  if (rowsStart != std::string::npos && table.compare(rowsStart + 1, 3, "---") == 0)
+    rowsStart = table.find('\n', rowsStart + 1);
+  size_t rowsEnd = rowsStart == std::string::npos ? rowsStart : table.find("\n---", rowsStart);
+  if (rowsEnd == std::string::npos) return table;
+  auto tokens = [](const std::string &line) {
+    std::istringstream is(line);
+    std::vector<std::string> t;
+    for (std::string w; is >> w;) {
+      if (w == "bound" && !t.empty() && t.back() == "at") t.back() = "at bound";
+      else t.push_back(w);
+    }
+    return t;
+  };
+  auto isNumber = [](const std::string &w) {
+    char *end = nullptr;
+    std::strtod(w.c_str(), &end);
+    return !w.empty() && end == w.c_str() + w.size() && w != "NaN";
+  };
+  std::vector<std::vector<std::string>> rows = {tokens(table.substr(hdr + 1, hdrEnd - hdr - 1))};
+  bool changed = false;
+  std::istringstream body(table.substr(rowsStart + 1, rowsEnd - rowsStart - 1));
+  for (std::string line; std::getline(body, line);) {
+    std::vector<std::string> t = tokens(line);
+    if (t.size() != rows[0].size()) return table;
+    arma::uword k = 0;
+    while (k < slots.size() && !(slots[k].role == ESRole::Cycle && slots[k].name == t[0])) ++k;
+    if (k < slots.size() && k < par.n_elem) {
+      size_t i = 0;
+      while (i < L.fundamentals.size() && seasonParamName(i) != t[0]) ++i;
+      if (i == L.fundamentals.size()) return table;
+      bool onlyNyquist = true;
+      for (size_t j = 0; j < L.cycles.size(); ++j)
+        if (L.season[j] == i && !isNyquistCycle(L.cycles[j])) onlyNyquist = false;
+      const double unit = (onlyNyquist ? 1.0 : 2.0) / L.fundamentals[i];
+      t[1] = fmtFixed(unit * par(k));
+      if (t.size() == 5) {
+        if (isNumber(t[2])) {
+          double se = k < covpar.n_rows && k < covpar.n_cols ? std::sqrt(std::fabs(covpar(k, k))) : std::strtod(t[2].c_str(), nullptr);
+          t[2] = fmtFixed(unit * se);
+        }
+        if (k < grad.n_elem) t[4] = fmtFixed(std::fabs(grad(k)) / unit);
+        else if (isNumber(t[4])) t[4] = fmtFixed(std::strtod(t[4].c_str(), nullptr) / unit);
+      }
+      changed = true;
+    }
+    rows.push_back(t);
+  }
+  if (!changed) return table;
+  std::vector<size_t> widths = rows[0].size() == 5 ? std::vector<size_t>{10, 14, 14, 14, 14} : std::vector<size_t>{10, 14};
+  return table.substr(0, hdr + 1) + paramTable(rows, widths) + table.substr(rowsEnd + 1);
+}
+
 // --- The decomposition (ETSResult::comp) ---
 //
 // Through the innovations (single source of error) form, without the full
@@ -987,11 +1713,37 @@ std::string rewriteParamTable(const std::string &table, const std::vector<std::s
 // seasonal sums to zero over its period and has no pattern it shares with a
 // smaller period (that part belongs to the smaller period's component). It
 // only changes how level and seasonals split, never their sum.
+//
+// Trigonometric types (ModelETSOptions::cycles): each cycle j has two
+// states rotating at lambda_j = 2*pi/p_j (one at p_j = 2), s_{j,t-1} in the
+// prediction,
+//   yhat_t = l_{t-1} + damp*b_{t-1} + sum_j s_{j,t-1},
+//   s_{j,t}  =  cos(lambda_j) s_{j,t-1} + sin(lambda_j) s*_{j,t-1} + g_{j,1} d_t,
+//   s*_{j,t} = -sin(lambda_j) s_{j,t-1} + cos(lambda_j) s*_{j,t-1} + g_{j,2} d_t
+// (s_{j,t} = -s_{j,t-1} + g_{j,1} d_t at p_j = 2), so the seed has two
+// values per cycle (one at p_j = 2) instead of m per seasonal. The cycle's
+// component at t is its part of y_t, updated: s_{j,t-1} + g_{j,1} d_t (as a
+// seasonal's is s_{i,t-m_i} + gamma_i d_t), so the irregular is again
+// (1 - alpha - sum_j g_{j,1}) d_t. Distinct frequencies (validateCycles())
+// make the seed identified: no convention is needed.
+//
+// The slope b_t is reported too (types with a trend), but it is a state,
+// not a part of y_t: the level, seasonal, cycle and irregular components
+// sum to y_t without it.
 
 struct InnovationsResult {
   vec level;      // N, l_t
+  vec slope;      // N, b_t (zeros without a trend)
   mat seasonal;   // N x K, s_i,t
-  vec irregular;  // N, y_t - l_t - sum_i s_i,t (NaN where y_t is missing)
+  mat cycles;     // N x J, s_{j,t-1} + g_{j,1} d_t
+  vec irregular;  // N, y_t - l_t - sum_i s_i,t - sum_j cycle_j,t (NaN where y_t is missing)
+};
+
+// A trigonometric cycle of the recursions (see above).
+struct InnovationsCycle {
+  double c = 1.0, s = 0.0; // cos/sin(2*pi/p)
+  bool nyquist = false;    // p = 2: one state
+  double g1 = 0.0, g2 = 0.0;
 };
 
 // The recursions of one ES model over the time points of z (NaN = missing).
@@ -999,19 +1751,26 @@ struct InnovationsResult {
 // s_i being its value at the times congruent to k mod m_i), the errors
 // (innovations, with ARMA errors) at the missing time points, and
 // optionally the data. ar/ma: the ARMA errors' coefficients (empty: white
-// noise).
+// noise). cycles: the trigonometric cycles (their seed values, s then s*,
+// after the seasonals'; s only at p = 2).
 class InnovationsRecursion {
  public:
   InnovationsRecursion(const vec &z, double alpha, double beta, double damp, bool hasTrend, const vec &gammas,
-                       const std::vector<int> &periods, const vec &ar, const vec &ma)
+                       const std::vector<int> &periods, const vec &ar, const vec &ma,
+                       const std::vector<InnovationsCycle> &cycles = {})
       : z_(z), alpha_(alpha), beta_(beta), phi_(hasTrend ? damp : 0.0), hasTrend_(hasTrend), gammas_(gammas),
-        ar_(ar), ma_(ma), P_(ar.n_elem), Q_(ma.n_elem),
-        N_(z.n_elem), K_(periods.size()), off_(periods.size()), m_(periods.size()), missPos_(z.n_elem, 0) {
+        ar_(ar), ma_(ma), P_(ar.n_elem), Q_(ma.n_elem), cyc_(cycles),
+        N_(z.n_elem), K_(periods.size()), J_(cycles.size()), off_(periods.size()), m_(periods.size()),
+        offC_(cycles.size()), missPos_(z.n_elem, 0) {
     p_ = hasTrend ? 2 : 1;
     for (arma::uword i = 0; i < K_; ++i) {
       off_[i] = p_;
       m_[i] = (arma::uword)periods[i];
       p_ += m_[i];
+    }
+    for (arma::uword j = 0; j < J_; ++j) {
+      offC_[j] = p_;
+      p_ += cyc_[j].nyquist ? 1 : 2;
     }
     for (arma::uword t = 0; t < N_; ++t)
       if (!std::isfinite(z(t))) missPos_[t] = M_++;
@@ -1024,7 +1783,7 @@ class InnovationsRecursion {
   // The errors at the observed time points (0 at the missing ones).
   vec forward(const vec &x0, const vec &eMiss, bool withData) const {
     vec e(N_, arma::fill::zeros);
-    run(x0, eMiss, withData, [&](arma::uword t, double et, double, const std::vector<vec> &) {
+    run(x0, eMiss, withData, [&](arma::uword t, double et, double, double, const std::vector<vec> &, const vec &) {
       if (observed(t)) e(t) = et;
     });
     return e;
@@ -1034,13 +1793,20 @@ class InnovationsRecursion {
   InnovationsResult states(const vec &x0, const vec &eMiss) const {
     InnovationsResult r;
     r.level.set_size(N_);
+    r.slope.set_size(N_);
     r.seasonal.set_size(N_, K_);
+    r.cycles.set_size(N_, J_);
     r.irregular.set_size(N_);
-    run(x0, eMiss, true, [&](arma::uword t, double, double l, const std::vector<vec> &S) {
+    run(x0, eMiss, true, [&](arma::uword t, double, double l, double b, const std::vector<vec> &S, const vec &cv) {
+      r.slope(t) = b;
       double sumS = 0.0;
       for (arma::uword i = 0; i < K_; ++i) {
         r.seasonal(t, i) = S[i](t % m_[i]);
         sumS += r.seasonal(t, i);
+      }
+      for (arma::uword j = 0; j < J_; ++j) {
+        r.cycles(t, j) = cv(j);
+        sumS += cv(j);
       }
       r.level(t) = l;
       r.irregular(t) = observed(t) ? z_(t) - l - sumS : arma::datum::nan;
@@ -1055,6 +1821,7 @@ class InnovationsRecursion {
     std::vector<vec> lamS(K_);
     for (arma::uword i = 0; i < K_; ++i) lamS[i].zeros(m_[i]);
     vec lamD(P_, arma::fill::zeros), lamA(Q_, arma::fill::zeros); // the ARMA memories (d_{t-1}, ... / a_{t-1}, ...)
+    vec lamC(J_, arma::fill::zeros), lamCs(J_, arma::fill::zeros), newC(J_), newCs(J_); // the cycles' s, s*
     gMiss.zeros(M_);
     for (arma::uword t = N_; t-- > 0;) {
       // adjoint of d_t (the error that moves the states) and of e_t (the
@@ -1062,6 +1829,13 @@ class InnovationsRecursion {
       // step t, the memory shift and the step's own output
       double dBar = alpha_ * lamL + beta_ * lamB;
       for (arma::uword i = 0; i < K_; ++i) dBar += gammas_(i) * lamS[i](t % m_[i]);
+      for (arma::uword j = 0; j < J_; ++j) {
+        const InnovationsCycle &cy = cyc_[j];
+        dBar += cy.g1 * lamC(j) + (cy.nyquist ? 0.0 : cy.g2 * lamCs(j));
+        // the rotation's transpose
+        newC(j) = cy.nyquist ? -lamC(j) : cy.c * lamC(j) - cy.s * lamCs(j);
+        newCs(j) = cy.nyquist ? 0.0 : cy.s * lamC(j) + cy.c * lamCs(j);
+      }
       double eBar = 0.0;
       if (P_ > 0) {
         dBar += lamD(0);
@@ -1083,6 +1857,7 @@ class InnovationsRecursion {
         lamL -= dBar;
         newB -= phi_ * dBar;
         for (arma::uword i = 0; i < K_; ++i) lamS[i](t % m_[i]) -= dBar;
+        newC -= dBar; // s_{j,t-1} in the prediction
       } else {
         // d_t = e_t + memory, e_t the unknown
         eBar += dBar;
@@ -1092,11 +1867,17 @@ class InnovationsRecursion {
       for (arma::uword j = 0; j < P_; ++j) lamD(j) += ar_(j) * memBar;
       for (arma::uword j = 0; j < Q_; ++j) lamA(j) += ma_(j) * memBar;
       lamB = hasTrend_ ? newB : 0.0;
+      lamC = newC;
+      lamCs = newCs;
     }
     gSeed.zeros(p_);
     gSeed(0) = lamL;
     if (hasTrend_) gSeed(1) = lamB;
     for (arma::uword i = 0; i < K_; ++i) gSeed.subvec(off_[i], off_[i] + m_[i] - 1) = lamS[i];
+    for (arma::uword j = 0; j < J_; ++j) {
+      gSeed(offC_[j]) = lamC(j);
+      if (!cyc_[j].nyquist) gSeed(offC_[j] + 1) = lamCs(j);
+    }
   }
 
   // A = Z'Z and g = Z'c (c = forward(0, 0, true), Z x0 = forward(x0, 0,
@@ -1111,6 +1892,12 @@ class InnovationsRecursion {
       S[i].zeros(nc, m_[i]);
       for (arma::uword k = 0; k < m_[i]; ++k) S[i](1 + off_[i] + k, k) = 1.0;
     }
+    // the cycles' s and s* (column 1 + offC_j and the next one)
+    mat Cs(nc, J_, arma::fill::zeros), Css(nc, J_, arma::fill::zeros);
+    for (arma::uword j = 0; j < J_; ++j) {
+      Cs(1 + offC_[j], j) = 1.0;
+      if (!cyc_[j].nyquist) Css(1 + offC_[j] + 1, j) = 1.0;
+    }
     mat G(nc, nc, arma::fill::zeros);
     const arma::uword blockSize = 256;
     mat buf(nc, blockSize);
@@ -1124,6 +1911,7 @@ class InnovationsRecursion {
       if (observed(t)) {
         d = -(lev + phi_ * slo);
         for (arma::uword i = 0; i < K_; ++i) d -= S[i].col(t % m_[i]);
+        for (arma::uword j = 0; j < J_; ++j) d -= Cs.col(j);
         d(0) += z_(t);
         e = d - mem;
         buf.col(nb++) = e;
@@ -1138,6 +1926,16 @@ class InnovationsRecursion {
       lev += phi_ * slo + alpha_ * d;
       if (hasTrend_) slo = phi_ * slo + beta_ * d;
       for (arma::uword i = 0; i < K_; ++i) S[i].col(t % m_[i]) += gammas_(i) * d;
+      for (arma::uword j = 0; j < J_; ++j) {
+        const InnovationsCycle &cy = cyc_[j];
+        if (cy.nyquist) {
+          Cs.col(j) = -Cs.col(j) + cy.g1 * d;
+        } else {
+          vec sOld = Cs.col(j);
+          Cs.col(j) = cy.c * sOld + cy.s * Css.col(j) + cy.g1 * d;
+          Css.col(j) = -cy.s * sOld + cy.c * Css.col(j) + cy.g2 * d;
+        }
+      }
       for (arma::uword j = P_; j-- > 1;) Dh.col(j) = Dh.col(j - 1);
       if (P_ > 0) Dh.col(0) = d;
       for (arma::uword j = Q_; j-- > 1;) Ah.col(j) = Ah.col(j - 1);
@@ -1171,13 +1969,19 @@ class InnovationsRecursion {
   }
 
  private:
-  // One pass of the recursions; visit(t, e_t, l_t, s) after each step's
-  // update (s[i](t % m_i) is then s_i,t; e_t the innovation).
+  // One pass of the recursions; visit(t, e_t, l_t, s, cv) after each step's
+  // update (s[i](t % m_i) is then s_i,t; cv(j) cycle j's component,
+  // s_{j,t-1} + g_{j,1} d_t; e_t the innovation).
   template <class Visit>
   void run(const vec &x0, const vec &eMiss, bool withData, Visit visit) const {
     double l = x0(0), b = hasTrend_ ? x0(1) : 0.0;
     std::vector<vec> S(K_);
     for (arma::uword i = 0; i < K_; ++i) S[i] = x0.subvec(off_[i], off_[i] + m_[i] - 1);
+    vec cs(J_), css(J_, arma::fill::zeros), cv(J_);
+    for (arma::uword j = 0; j < J_; ++j) {
+      cs(j) = x0(offC_[j]);
+      if (!cyc_[j].nyquist) css(j) = x0(offC_[j] + 1);
+    }
     vec Dh(P_, arma::fill::zeros), Ah(Q_, arma::fill::zeros); // ARMA memories, newest first
     for (arma::uword t = 0; t < N_; ++t) {
       double mem = 0.0;
@@ -1187,6 +1991,7 @@ class InnovationsRecursion {
       if (observed(t)) {
         double pred = l + phi_ * b;
         for (arma::uword i = 0; i < K_; ++i) pred += S[i](t % m_[i]);
+        for (arma::uword j = 0; j < J_; ++j) pred += cs(j);
         dt = (withData ? z_(t) : 0.0) - pred;
         et = dt - mem;
       } else {
@@ -1196,11 +2001,22 @@ class InnovationsRecursion {
       l += phi_ * b + alpha_ * dt;
       if (hasTrend_) b = phi_ * b + beta_ * dt;
       for (arma::uword i = 0; i < K_; ++i) S[i](t % m_[i]) += gammas_(i) * dt;
+      for (arma::uword j = 0; j < J_; ++j) {
+        const InnovationsCycle &cy = cyc_[j];
+        cv(j) = cs(j) + cy.g1 * dt;
+        if (cy.nyquist) {
+          cs(j) = -cs(j) + cy.g1 * dt;
+        } else {
+          double sOld = cs(j);
+          cs(j) = cy.c * sOld + cy.s * css(j) + cy.g1 * dt;
+          css(j) = -cy.s * sOld + cy.c * css(j) + cy.g2 * dt;
+        }
+      }
       for (arma::uword j = P_; j-- > 1;) Dh(j) = Dh(j - 1);
       if (P_ > 0) Dh(0) = dt;
       for (arma::uword j = Q_; j-- > 1;) Ah(j) = Ah(j - 1);
       if (Q_ > 0) Ah(0) = et;
-      visit(t, et, l, S);
+      visit(t, et, l, b, S, cv);
     }
   }
 
@@ -1210,14 +2026,15 @@ class InnovationsRecursion {
   vec gammas_;
   vec ar_, ma_;
   arma::uword P_, Q_;
-  arma::uword N_, K_, p_ = 0, M_ = 0;
-  std::vector<arma::uword> off_, m_, missPos_;
+  std::vector<InnovationsCycle> cyc_;
+  arma::uword N_, K_, J_, p_ = 0, M_ = 0;
+  std::vector<arma::uword> off_, m_, offC_, missPos_;
 };
 
 InnovationsResult innovationsDecompose(const vec &z, double alpha, double beta, double damp, bool hasTrend,
                                        const vec &gammas, const std::vector<int> &periods, const vec &ar,
-                                       const vec &ma) {
-  InnovationsRecursion rec(z, alpha, beta, damp, hasTrend, gammas, periods, ar, ma);
+                                       const vec &ma, const std::vector<InnovationsCycle> &cycles = {}) {
+  InnovationsRecursion rec(z, alpha, beta, damp, hasTrend, gammas, periods, ar, ma, cycles);
   const arma::uword p = rec.nSeed(), M = rec.nMissing();
 
   // A generalized inverse of A = Z'Z: minimum norm on unit-diagonal scaling
@@ -1281,12 +2098,88 @@ InnovationsResult innovationsDecompose(const vec &z, double alpha, double beta, 
 
 } // namespace
 
+namespace {
+
+// etsDecompose() for the trigonometric types: level, [slope,] one column per
+// seasonality with cycles (season<i>, named as its parameter: the sum of its
+// harmonics), irregular, inputs.
+void etsDecomposeTrig(const vec &y, ETSType type, const std::vector<double> &cycles,
+                      const std::vector<double> &fundamentals, const vec &par, const mat &tfout, mat &comp,
+                      std::vector<std::string> &compNames, int armaP, int armaQ) {
+  const TrigLayout L = trigLayout(cycles, fundamentals);
+  const std::vector<ESSlot> slots = esSlotsTrig(type, L);
+  const arma::uword N = y.n_elem, Ntf = tfout.n_cols, J = cycles.size();
+  if (Ntf > 0 && tfout.n_rows < N)
+    throw std::invalid_argument("etsDecompose: tfout must have at least as many rows as y");
+  if (armaP < 0 || armaQ < 0) throw std::invalid_argument("etsDecompose: armaP and armaQ must be >= 0");
+  if (par.n_elem < slots.size() + (arma::uword)(armaP + armaQ))
+    throw std::invalid_argument("etsDecompose: par has fewer elements than the model has ES and ARMA parameters");
+
+  const bool hasTrend = type == ETSType::AT || type == ETSType::DT;
+  const arma::uword k = hasTrend ? 1 : 0; // the slope's column
+  const arma::uword S = L.present.size(); // seasonal columns
+  compNames = {"level"};
+  if (hasTrend) compNames.push_back("slope");
+  for (size_t i : L.present) compNames.push_back(seasonParamName(i));
+  compNames.push_back("irregular");
+  for (arma::uword i = 1; i <= Ntf; ++i) compNames.push_back("input" + std::to_string(i));
+  comp.zeros(N, 2 + k + S + Ntf);
+  if (Ntf > 0) comp.submat(0, 2 + k + S, N - 1, 1 + k + S + Ntf) = tfout.rows(0, N - 1);
+  vec zh = y;
+  if (Ntf > 0) zh -= arma::sum(tfout.rows(0, N - 1), 1);
+
+  // par: level[, slope][, damp], then each seasonality's parameter
+  // (esSlotsTrig() order), which sets its cycles' gains
+  double alpha = 0, beta = 0, damp = 1;
+  std::vector<double> gamma(L.fundamentals.size(), 0.0);
+  size_t gi = 0;
+  for (size_t i = 0; i < slots.size(); ++i) {
+    switch (slots[i].role) {
+      case ESRole::Level: alpha = par(i); break;
+      case ESRole::Slope: beta = par(i); break;
+      case ESRole::Damp: damp = par(i); break;
+      case ESRole::Cycle: gamma[L.present[gi++]] = par(i); break;
+      case ESRole::Seasonal: break; // not in a trigonometric type
+    }
+  }
+  std::vector<InnovationsCycle> cyc(J);
+  for (arma::uword j = 0; j < J; ++j) {
+    cycleCosSin(cycles[j], cyc[j].c, cyc[j].s);
+    cyc[j].nyquist = isNyquistCycle(cycles[j]);
+    double a1, a2;
+    cycleGainsPerUnit(L, j, a1, a2);
+    cyc[j].g1 = a1 * gamma[L.season[j]];
+    cyc[j].g2 = cyc[j].nyquist ? 0.0 : a2 * gamma[L.season[j]];
+  }
+  const arma::uword n0 = slots.size();
+  vec ma = armaQ > 0 ? vec(par.subvec(n0, n0 + armaQ - 1)) : vec();
+  vec ar = armaP > 0 ? vec(par.subvec(n0 + armaQ, n0 + armaQ + armaP - 1)) : vec();
+  InnovationsResult ir = innovationsDecompose(zh, alpha, beta, damp, hasTrend, vec(), {}, ar, ma, cyc);
+  comp.col(0) = ir.level;
+  if (hasTrend) comp.col(1) = ir.slope;
+  // each cycle into its seasonality's column (L.present is increasing)
+  for (arma::uword j = 0; j < J; ++j) {
+    const size_t col = std::lower_bound(L.present.begin(), L.present.end(), L.season[j]) - L.present.begin();
+    comp.col(1 + k + col) += ir.cycles.col(j);
+  }
+  comp.col(1 + k + S) = ir.irregular;
+}
+
+} // namespace
+
 void etsDecompose(const vec &y, const std::string &code, const std::vector<int> &seasonalPeriods,
                   const vec &par, const mat &tfout, mat &comp, std::vector<std::string> &compNames, int armaP,
-                  int armaQ) {
+                  int armaQ, const std::vector<double> &cycles, const std::vector<double> &harmonicsOf) {
   // Type and periods resolved as modelETS() does.
   int s = 12;
   ETSType type = parseETSType(code, s);
+  if (isTrigEtsType(type)) {
+    if (!seasonalPeriods.empty())
+      throw std::invalid_argument("etsDecompose: the trigonometric types take their periods from harmonicsOf, not seasonalPeriods");
+    etsDecomposeTrig(y, type, cycles, harmonicsOf, par, tfout, comp, compNames, armaP, armaQ);
+    return;
+  }
+  if (!cycles.empty()) throw std::invalid_argument("etsDecompose: cycles are only for the trigonometric types (NT, AT, DT)");
   std::vector<int> periods = seasonalPeriods;
   std::sort(periods.begin(), periods.end());
   bool multiSeason = periods.size() > 1;
@@ -1302,17 +2195,17 @@ void etsDecompose(const vec &y, const std::string &code, const std::vector<int> 
 
   bool hasSeasonal = (type == ETSType::NA || type == ETSType::AA || type == ETSType::DA);
   std::vector<int> compPeriods = multiSeason ? periods : (hasSeasonal ? std::vector<int>{s} : std::vector<int>{});
-  arma::uword nSeasCols = std::max<arma::uword>(1, compPeriods.size());
+  const arma::uword nSeasCols = compPeriods.size(); // none for the non-seasonal types
+  bool hasTrend = type == ETSType::AN || type == ETSType::DN || type == ETSType::AA || type == ETSType::DA;
+  const arma::uword k = hasTrend ? 1 : 0; // the slope's column
   compNames = {"level"};
-  if (multiSeason)
-    for (size_t i = 1; i <= periods.size(); ++i) compNames.push_back("seasonal" + std::to_string(i));
-  else
-    compNames.push_back("seasonal");
+  if (hasTrend) compNames.push_back("slope");
+  for (arma::uword i = 1; i <= nSeasCols; ++i) compNames.push_back("season" + std::to_string(i));
   compNames.push_back("irregular");
   for (arma::uword i = 1; i <= Ntf; ++i) compNames.push_back("input" + std::to_string(i));
 
-  comp.zeros(N, 2 + nSeasCols + Ntf);
-  if (Ntf > 0) comp.submat(0, 2 + nSeasCols, N - 1, 1 + nSeasCols + Ntf) = tfout.rows(0, N - 1);
+  comp.zeros(N, 2 + k + nSeasCols + Ntf);
+  if (Ntf > 0) comp.submat(0, 2 + k + nSeasCols, N - 1, 1 + k + nSeasCols + Ntf) = tfout.rows(0, N - 1);
 
   vec zh = y;
   if (Ntf > 0) zh -= arma::sum(tfout.rows(0, N - 1), 1);
@@ -1328,24 +2221,27 @@ void etsDecompose(const vec &y, const std::string &code, const std::vector<int> 
       case ESRole::Slope: beta = par(i); break;
       case ESRole::Damp: damp = par(i); break;
       case ESRole::Seasonal: if (gi < gammas.n_elem) gammas(gi++) = par(i); break;
+      case ESRole::Cycle: break; // not reached: trigonometric types return above
     }
   }
-  bool hasTrend = type == ETSType::AN || type == ETSType::DN || type == ETSType::AA || type == ETSType::DA;
   // ARMA errors: ma1..maq, then ar1..arp, after the ES parameters
   const arma::uword n0 = slots.size();
   vec ma = armaQ > 0 ? vec(par.subvec(n0, n0 + armaQ - 1)) : vec();
   vec ar = armaP > 0 ? vec(par.subvec(n0 + armaQ, n0 + armaQ + armaP - 1)) : vec();
   InnovationsResult ir = innovationsDecompose(zh, alpha, beta, damp, hasTrend, gammas, compPeriods, ar, ma);
   comp.col(0) = ir.level;
-  if (!compPeriods.empty()) comp.cols(1, compPeriods.size()) = ir.seasonal;
-  comp.col(1 + nSeasCols) = ir.irregular;
+  if (hasTrend) comp.col(1) = ir.slope;
+  if (!compPeriods.empty()) comp.cols(1 + k, k + compPeriods.size()) = ir.seasonal;
+  comp.col(1 + k + nSeasCols) = ir.irregular;
 }
 
 namespace {
 ETSResult modelETSArmaAuto(const vec &y, const ModelETSOptions &opts);
+ETSResult modelETSCyclesAuto(const vec &y, const ModelETSOptions &opts);
 }
 
 ETSResult modelETS(const vec &y, const ModelETSOptions &opts) {
+  if (!opts.harmonicsOf.empty() && opts.cycles.empty()) return modelETSCyclesAuto(y, opts);
   if (opts.armaAuto) return modelETSArmaAuto(y, opts);
   std::vector<std::string> modelStrings = resolveModelInput(opts.model);
   if (modelStrings.empty())
@@ -1354,11 +2250,11 @@ ETSResult modelETS(const vec &y, const ModelETSOptions &opts) {
   int s = 12;
   ETSType type = parseETSType(modelStrings[0], s);
   bool bounded = opts.bounds == ETSBounds::Usual;
-  // Several periods are used in increasing order, so that seasonal<i>
+  // Several periods are used in increasing order, so that season<i>
   // belongs to the i-th smallest period: the seasonal parameters then
-  // first appear in the reduced form in index order (seasonal<i>'s
+  // first appear in the reduced form in index order (season<i>'s
   // lowest-lag term is at B^m_i for NA/AA), which keeps par in the
-  // documented level[, slope][, damp], seasonal1..K order.
+  // documented level[, slope][, damp], season1..K order.
   std::vector<int> periods = opts.seasonalPeriods;
   std::sort(periods.begin(), periods.end());
   if (std::adjacent_find(periods.begin(), periods.end()) != periods.end())
@@ -1368,12 +2264,26 @@ ETSResult modelETS(const vec &y, const ModelETSOptions &opts) {
   const int P = opts.armaP, Q = opts.armaQ;
   if (P < 0 || Q < 0) throw std::invalid_argument("modelETS: armaP and armaQ must be >= 0");
   const bool hasArma = P + Q > 0;
-  const std::string naturalEsForm =
-      multiSeason ? buildReducedFormStringGeneral(type, periods) : buildReducedFormString(type, s);
+  const bool trig = isTrigEtsType(type);
+  if (trig && !opts.seasonalPeriods.empty())
+    throw std::invalid_argument("modelETS: the trigonometric types take their periods from harmonicsOf, not seasonalPeriods");
+  if (!trig && (!opts.cycles.empty() || !opts.harmonicsOf.empty()))
+    throw std::invalid_argument("modelETS: cycles and harmonicsOf are only for the trigonometric types (NT, AT, DT)");
+  const TrigLayout trigL = trig ? trigLayout(opts.cycles, opts.harmonicsOf) : TrigLayout{};
+  const std::string naturalEsForm = trig ? buildReducedFormStringTrig(type, trigL)
+                                    : multiSeason ? buildReducedFormStringGeneral(type, periods)
+                                                  : buildReducedFormString(type, s);
   // With ARMA errors (see withArmaErrors()): what the table shows, on the
   // natural coefficients.
-  const std::string naturalForm = withArmaErrors(naturalEsForm, P, Q, false);
-  const std::vector<ESSlot> slots = esSlots(type, multiSeason ? (int)periods.size() : 0);
+  const std::string naturalForm = withArmaErrors(trig ? stripSeasonZeroTerms(naturalEsForm) : naturalEsForm, P, Q, false);
+  const std::vector<ESSlot> slots =
+      trig ? esSlotsTrig(type, trigL) : esSlots(type, multiSeason ? (int)periods.size() : 0);
+  // The trigonometric types (ARMA errors included): the factored exact
+  // likelihood (see trigFactoredNoise()), and their seeds searched with it
+  const bool trigFactored = trig;
+  vec esStart = trig ? esInitialPar0Trig(type, trigL)
+                     : multiSeason ? esInitialPar0General(type, (int)periods.size()) : esInitialPar0(type);
+  if (trigFactored && opts.par0.is_empty() && opts.method != "NONE") esStart = trigSeedSearch(y, type, trigL, esStart);
   const arma::uword n0 = slots.size();
   std::vector<std::string> reducedForm = modelStrings;
   reducedForm[0] = withArmaErrors(bounded ? boundedReducedForm(naturalEsForm, slots) : naturalEsForm, P, Q, true);
@@ -1403,8 +2313,7 @@ ETSResult modelETS(const vec &y, const ModelETSOptions &opts) {
   // ETS solution (confirmed empirically). A caller-supplied opts.par0
   // overrides it, same convention as modelTF's own par0.
   if (!opts.par0.is_empty()) tfOpts.par0 = opts.par0;
-  else if (multiSeason) tfOpts.par0 = esInitialPar0General(type, (int)periods.size());
-  else tfOpts.par0 = esInitialPar0(type);
+  else tfOpts.par0 = esStart;
   // With a par0 modelTF would fit EML from the seed directly; the cheap
   // conditional fit first (and EML from its optimum, with its Hessian) is
   // what a modelTF fit without par0 does. Not for the damped types: their
@@ -1412,9 +2321,42 @@ ETSResult modelETS(const vec &y, const ModelETSOptions &opts) {
   // to another optimum in 6 of 16 DN/DA fits tried (mostly worse, once to
   // a degenerate one), against none of 38 for the other types (where one
   // spurious optimum was avoided and long series fit ~20% faster).
-  tfOpts.conditionalFirst = type != ETSType::DN && type != ETSType::DA;
+  // Nor for the trigonometric types: with small cycle parameters the
+  // reduced form's MA has roots next to the unit circle, the conditional
+  // objective is biased by the zero-presample transients (its value at the
+  // true parameters of simulated series was up to 5x its optimum's), and
+  // EML started from that optimum stayed at another local optimum.
+  tfOpts.conditionalFirst = type != ETSType::DN && type != ETSType::DA && !trig;
+  // A trigonometric reduced form can't reach its invertible mirror (its MA
+  // is constrained by the cycle parameters), so the exact likelihood can
+  // have an optimum outside the invertible region, which the default
+  // penalty (built to pick between mirror optima) doesn't prevent: NT{24}
+  // on hourly demand ended at a root of modulus 0.991, against an
+  // invertible optimum (1.054) with a better exact likelihood. A weight of
+  // 100 keeps the fit invertible to rounding; it changed no other fit tried
+  // by more than 1e-5 in the objective (1e4 gave the same estimates).
+  if (trig) tfOpts.invertibilityWeight = 100.0;
+  // ...and their covariance, with several low, nearby cycle frequencies,
+  // is too ill-conditioned for Durbin-Levinson (condition numbers up to
+  // 1e21 on hourly data with cycles {168, 84, 24, 12}: NaN or objectives
+  // off by hundreds): the square-root factorization takes over there (see
+  // ModelTFOptions::squareRootExact; fits Durbin-Levinson handles are
+  // unchanged, but for the forecast standard deviations).
+  if (trig) tfOpts.squareRootExact = true;
+  // ...but neither is accurate enough with many clustered cycles (13 on
+  // half-hourly data: Durbin-Levinson NaN, the square root off by 30-15000
+  // and not time-reversible, the optimizer stuck at the seed); the factored
+  // form takes over (see ModelTFOptions::factoredNoise), the square root
+  // remaining the fallback where it fails.
+  if (trigFactored) tfOpts.factoredNoise = trigFactoredNoise(type, trigL, bounded, P, Q);
+  // The cycles' initial states count as parameters in the criteria (two per
+  // cycle, one at period 2): adding a harmonic to a seasonality adds no
+  // smoothing parameter.
+  if (trig) tfOpts.criterionExtraParams = cycleStateCount(opts.cycles);
   tfOpts.optimizer = opts.optimizer;
   tfOpts.infoCriterionRefN = opts.infoCriterionRefN;
+  tfOpts.exactCriteria = opts.exactCriteria;
+  tfOpts.fixedPar = opts.fixedPar;
   tfOpts.report = opts.report;
   tfOpts.covariance = opts.covariance;
 
@@ -1431,7 +2373,7 @@ ETSResult modelETS(const vec &y, const ModelETSOptions &opts) {
     // parameter reaches a bound), and ARMA errors on the partial
     // autocorrelation coordinates (see withArmaErrors()).
     const arma::uword nArma = (arma::uword)(P + Q);
-    vec natStart = multiSeason ? esInitialPar0General(type, (int)periods.size()) : esInitialPar0(type);
+    vec natStart = esStart;
     natStart = arma::join_cols(natStart, vec(nArma, arma::fill::zeros)); // white-noise errors to start
     vec extraStart; // caller-supplied starting values beyond the ES and ARMA ones (inputs)
     if (!opts.par0.is_empty()) {
@@ -1515,7 +2457,7 @@ ETSResult modelETS(const vec &y, const ModelETSOptions &opts) {
     if (hasArma) note << "ARMA(" << P << "," << Q << ") errors: stationary and invertible\n";
     tfRes.table = rewriteParamTable(tfRes.table, names, nat, se, onBound, tfRes.grad, note.str());
     // "Model:" shows the reduced form in the natural parameters, matching
-    // the rows above, not the internal slope_r/seasonal*_r/ma*_r/ar*_r one.
+    // the rows above, not the internal slope_r/season*_r/ma*_r/ar*_r one.
     size_t mpos = tfRes.table.find(reducedForm[0]);
     if (mpos != std::string::npos) tfRes.table.replace(mpos, reducedForm[0].size(), naturalForm);
   }
@@ -1537,7 +2479,8 @@ ETSResult modelETS(const vec &y, const ModelETSOptions &opts) {
   mat comp;
   std::vector<std::string> compNames;
   if (opts.components)
-    etsDecompose(y, modelStrings[0], opts.seasonalPeriods, tfRes.par, tfRes.tfout, comp, compNames, P, Q);
+    etsDecompose(y, modelStrings[0], opts.seasonalPeriods, tfRes.par, tfRes.tfout, comp, compNames, P, Q, opts.cycles,
+                 opts.harmonicsOf);
 
   ETSResult result;
   result.e = e;
@@ -1556,11 +2499,17 @@ ETSResult modelETS(const vec &y, const ModelETSOptions &opts) {
   result.HQC = tfRes.HQC;
   result.obj = tfRes.obj;
   result.infoN = tfRes.infoN;
+  if (!tfRes.innovations.is_empty()) {
+    result.innovations = vec(N, arma::fill::value(arma::datum::nan));
+    const arma::uword k = std::min(N, tfRes.innovations.n_elem);
+    result.innovations.tail(k) = tfRes.innovations.tail(k);
+  }
   result.convergenceFlag = tfRes.convergenceFlag;
   result.convergence = tfRes.convergence;
   result.atBound = atBound;
   result.armaP = P;
   result.armaQ = Q;
+  if (trig) result.cycles = opts.cycles;
   {
     static const std::string from = "Transfer Function Estimation Results";
     static const std::string to = "Exponential Smoothing Estimation Results";
@@ -1572,6 +2521,8 @@ ETSResult modelETS(const vec &y, const ModelETSOptions &opts) {
     static const std::string warn = "WARNING: non-invertible model!!!\n";
     pos = result.table.find(warn);
     if (pos != std::string::npos) result.table.erase(pos, warn.size());
+    if (trig) result.table = stripSeasonZeroTerms(result.table);
+    if (trig && opts.report) result.table = seasonRowsAsGains(result.table, trigL, slots, result.par, result.covpar, tfRes.grad);
   }
   return result;
 }
@@ -1635,10 +2586,14 @@ ETSResult modelETSArmaAuto(const vec &y, const ModelETSOptions &opts) {
   for (int m : opts.seasonalPeriods)
     if (m > 1) periods.push_back(m);
   if (periods.empty() && (type == ETSType::NA || type == ETSType::AA || type == ETSType::DA)) periods.push_back(s);
+  if (isTrigEtsType(type))
+    for (double p : opts.cycles) periods.push_back((int)std::floor(p)); // the shortest cycle sets the margin
   int maxOrder = opts.armaMaxOrder;
   if (maxOrder < 0) maxOrder = defaultArmaMaxOrder(periods);
   const arma::uword n0 =
-      esSlots(type, opts.seasonalPeriods.size() > 1 ? (int)opts.seasonalPeriods.size() : 0).size();
+      isTrigEtsType(type)
+          ? esSlotsTrig(type, trigLayout(opts.cycles, opts.harmonicsOf)).size()
+          : esSlots(type, opts.seasonalPeriods.size() > 1 ? (int)opts.seasonalPeriods.size() : 0).size();
 
   ModelETSOptions base = opts;
   base.armaAuto = false;
@@ -1734,7 +2689,8 @@ ETSResult modelETSArmaAuto(const vec &y, const ModelETSOptions &opts) {
         ro.par0 = fit.par;
         ro.infoCriterionRefN = (int)commonN;
         ETSResult r = modelETS(y, ro);
-        penalizeCriteria(r.AIC, r.AICc, r.SBC, r.HQC, r.infoN, (int)fit.par.n_elem);
+        penalizeCriteria(r.AIC, r.AICc, r.SBC, r.HQC, r.infoN,
+                         (int)fit.par.n_elem + (isTrigEtsType(type) ? cycleStateCount(opts.cycles) : 0));
         return criterionValue(r, opts.armaCriterion);
       };
       scoreWhite = rescore(white, 0, 0);
@@ -1812,6 +2768,9 @@ std::string codeFor(ETSType type, const std::vector<int> &seasonalPeriods) {
       if (seasonalPeriods.size() == 1) return base + std::to_string(seasonalPeriods[0]);
       return base;
     }
+    case ETSType::NT: return "NT";
+    case ETSType::AT: return "AT";
+    case ETSType::DT: return "DT";
   }
   return "NN";
 }
@@ -1821,19 +2780,496 @@ std::string codeFor(ETSType type, const std::vector<int> &seasonalPeriods) {
 // itself dispatches between (buildReducedFormString/
 // buildReducedFormStringGeneral), picked the same way. Non-seasonal types
 // ignore `seasonalPeriods` entirely (buildReducedFormString's `s` argument
-// is unused for NN/AN/DN).
-std::string naturalReducedFormFor(ETSType type, const std::vector<int> &seasonalPeriods) {
+// is unused for NN/AN/DN). A trigonometric type's keeps its "+0*cycle<j>_2"
+// ordering terms, so that its parameters are in par's order.
+std::string naturalReducedFormFor(ETSType type, const std::vector<int> &seasonalPeriods,
+                                  const std::vector<double> &cycles = {},
+                                  const std::vector<double> &fundamentals = {}) {
+  if (isTrigEtsType(type)) return stripSeasonZeroTerms(buildReducedFormStringTrig(type, trigLayout(cycles, fundamentals)));
   if (isSeasonalEtsType(type) && seasonalPeriods.size() > 1)
     return buildReducedFormStringGeneral(type, seasonalPeriods);
   int s = (isSeasonalEtsType(type) && seasonalPeriods.size() == 1) ? seasonalPeriods[0] : 12;
   return buildReducedFormString(type, s);
 }
 
+// --- Automatic selection of the cycles (ModelETSOptions::harmonicsOf) ---
+
+// The non-seasonal type with a trigonometric type's trend, and back.
+ETSType trendTypeOf(ETSType type) {
+  if (type == ETSType::AT) return ETSType::AN;
+  if (type == ETSType::DT) return ETSType::DN;
+  return ETSType::NN;
+}
+ETSType trigTypeOf(ETSType trend) {
+  if (trend == ETSType::AN) return ETSType::AT;
+  if (trend == ETSType::DN) return ETSType::DT;
+  return ETSType::NT;
+}
+
+} // namespace
+
+std::vector<double> harmonicCandidates(const std::vector<double> &fundamentals) {
+  const std::vector<double> f = sortedFundamentals(fundamentals);
+  std::vector<double> out;
+  for (size_t i = 0; i < f.size(); ++i)
+    for (double c : harmonicsOfSeason(f, i)) out.push_back(c);
+  return out;
+}
+
+namespace {
+
+// Centred moving average of length L (2xL for even L: weights 1/(2L) at the
+// two ends), O(N) by prefix sums. Missing values are skipped and the weights
+// renormalized; NaN where less than half the weight is observed, and at the
+// ends, where the window doesn't fit.
+vec centredMovingAverage(const vec &x, int L) {
+  const arma::uword N = x.n_elem;
+  vec out(N);
+  out.fill(arma::datum::nan);
+  const bool even = L % 2 == 0;
+  const int h = even ? L / 2 : (L - 1) / 2;
+  if (L < 2 || (arma::uword)(2 * h + 1) > N) return out;
+  vec P(N + 1, arma::fill::zeros), C(N + 1, arma::fill::zeros); // prefix sums of values and of observed
+  for (arma::uword i = 0; i < N; ++i) {
+    const bool ok = std::isfinite(x(i));
+    P(i + 1) = P(i) + (ok ? x(i) : 0.0);
+    C(i + 1) = C(i) + (ok ? 1.0 : 0.0);
+  }
+  for (arma::uword t = (arma::uword)h; t + h < N; ++t) {
+    // full-weight window: [t-h, t+h] (odd L) or [t-h+1, t+h-1] (even L)
+    const arma::uword a = even ? t - h + 1 : t - h, b = even ? t + h - 1 : t + h;
+    double s = P(b + 1) - P(a), w = C(b + 1) - C(a);
+    if (even) {
+      for (arma::uword e : {t - h, t + h})
+        if (std::isfinite(x(e))) {
+          s += 0.5 * x(e);
+          w += 0.5;
+        }
+    }
+    if (w >= 0.5 * L) out(t) = s / w;
+  }
+  return out;
+}
+
+// What the candidate cycles are screened on (see modelETSCyclesAuto()): y
+// and the inputs minus their centred moving averages of length L, the
+// longest seasonal period rounded. That trend estimate cancels every
+// harmonic of L (and of the periods dividing it), so the detrended series
+// keeps them all -- unlike the one-step innovations of a model with an
+// adaptive level, a high-pass filter that hides slow cycles (the weekly
+// one of half-hourly data). A series too short for the average (N <=
+// 2L + 20) is not detrended; the regression then has a linear trend.
+struct ScreeningData {
+  vec d;                 // detrended y (NaN where unobserved or undefined)
+  mat inputs;            // N x Nu, detrended the same way
+  bool linearTrend = false;
+};
+
+ScreeningData screeningData(const vec &y, const mat &u, const std::vector<double> &fundamentals) {
+  ScreeningData sd;
+  const arma::uword N = y.n_elem;
+  const int L = (int)std::lround(fundamentals.empty() ? 0.0 : fundamentals.back());
+  const arma::uword Nu = (u.n_cols > 0 && u.n_rows >= N) ? u.n_cols : 0;
+  sd.inputs.set_size(N, Nu);
+  if (L >= 2 && N > (arma::uword)(2 * L + 20)) {
+    sd.d = y - centredMovingAverage(y, L);
+    for (arma::uword j = 0; j < Nu; ++j) {
+      const vec uj = u.col(j).head(N);
+      sd.inputs.col(j) = uj - centredMovingAverage(uj, L);
+    }
+  } else {
+    sd.d = y;
+    for (arma::uword j = 0; j < Nu; ++j) sd.inputs.col(j) = u.col(j).head(N);
+    sd.linearTrend = true;
+  }
+  return sd;
+}
+
+// Screening p-values of the candidate periods `cand` given the cycles
+// `kept`: the test of adding a candidate's cosine and sine (cosine only at
+// period 2) to the regression of the detrended series on a constant, [a
+// linear trend,] the inputs and the kept cycles' cosines and sines, with
+// AR errors. The AR(p) (Yule-Walker, p <= 10 by AIC) is fitted to the
+// residuals of the full regression, every candidate's regressors included,
+// and whitens the series and every regressor (GLS, over the rows whose p
+// lags are all observed); the error variance is that full regression's.
+// (An AR fitted to the residuals without the candidates absorbs them: a
+// sinusoid is an AR(2) with roots on the unit circle, and the whitening
+// then removed the very cycles tested -- p = 0.56 for the yearly cycle of
+// log airpas.) With too many candidates for the sample, no AR (p = 0).
+// Chi-square with 2 (1) degrees of freedom. Missing values drop out.
+std::vector<double> harmonicScreen(const ScreeningData &sd, const std::vector<double> &kept,
+                                   const std::vector<double> &cand) {
+  std::vector<double> pv(cand.size(), 1.0);
+  const arma::uword N = sd.d.n_elem;
+  auto addCycle = [&](std::vector<vec> &cols, double p) {
+    const double w = 2.0 * arma::datum::pi / p;
+    const vec t = arma::regspace<vec>(0, (double)N - 1);
+    cols.push_back(arma::cos(w * t));
+    if (!isNyquistCycle(p)) cols.push_back(arma::sin(w * t));
+  };
+  std::vector<vec> zc{vec(N, arma::fill::ones)};
+  if (sd.linearTrend) zc.push_back(arma::regspace<vec>(0, (double)N - 1));
+  for (arma::uword j = 0; j < sd.inputs.n_cols; ++j) zc.push_back(sd.inputs.col(j));
+  for (double c : kept) addCycle(zc, c);
+  mat Z(N, zc.size());
+  for (size_t j = 0; j < zc.size(); ++j) Z.col(j) = zc[j];
+
+  // the rows where the series and every regressor are observed
+  std::vector<char> obs(N, 0);
+  arma::uword nObs = 0;
+  for (arma::uword t = 0; t < N; ++t)
+    if (std::isfinite(sd.d(t)) && Z.row(t).is_finite()) {
+      obs[t] = 1;
+      ++nObs;
+    }
+  if (nObs < Z.n_cols + 10) return pv;
+
+  // the candidates' regressors, and the full regression (Z and all of them)
+  std::vector<mat> X(cand.size());
+  arma::uword nx = 0;
+  for (size_t i = 0; i < cand.size(); ++i) {
+    std::vector<vec> xc;
+    addCycle(xc, cand[i]);
+    X[i].set_size(N, xc.size());
+    for (size_t j = 0; j < xc.size(); ++j) X[i].col(j) = xc[j];
+    nx += X[i].n_cols;
+  }
+  const bool fitAR = Z.n_cols + nx + 20 < nObs;
+  mat Zfull = Z;
+  if (fitAR)
+    for (const mat &x : X) Zfull = arma::join_rows(Zfull, x);
+
+  // OLS residuals of the full regression, zero where unobserved, for the
+  // AR fit
+  arma::uvec rows(nObs);
+  for (arma::uword t = 0, k = 0; t < N; ++t)
+    if (obs[t]) rows(k++) = t;
+  mat Q0, R0;
+  if (!arma::qr_econ(Q0, R0, mat(Zfull.rows(rows)))) return pv;
+  const vec d0 = sd.d.elem(rows);
+  vec r(N, arma::fill::zeros);
+  r.elem(rows) = d0 - Q0 * (Q0.t() * d0);
+
+  // AR(p) by Yule-Walker (Durbin-Levinson), p by AIC
+  const int pmax = fitAR ? (int)std::min<arma::uword>(10, nObs / 10) : 0;
+  vec g(pmax + 1, arma::fill::zeros);
+  for (int k = 0; k <= pmax; ++k) {
+    double s = 0;
+    for (arma::uword t = (arma::uword)k; t < N; ++t)
+      if (obs[t] && obs[t - k]) s += r(t) * r(t - k);
+    g(k) = s / (double)nObs;
+  }
+  vec phi, best;
+  if (g(0) > 0) {
+    double v = g(0), bestAic = (double)nObs * std::log(v);
+    for (int p = 1; p <= pmax; ++p) {
+      double acc = g(p);
+      for (int j = 1; j < p; ++j) acc -= phi(j - 1) * g(p - j);
+      const double kp = acc / v;
+      vec next(p);
+      for (int j = 1; j < p; ++j) next(j - 1) = phi(j - 1) - kp * phi(p - j - 1);
+      next(p - 1) = kp;
+      phi = next;
+      v *= (1.0 - kp * kp);
+      if (!(v > 0)) break;
+      const double aic = (double)nObs * std::log(v) + 2.0 * p;
+      if (aic < bestAic) {
+        bestAic = aic;
+        best = phi;
+      }
+    }
+  }
+  const arma::uword p = best.n_elem;
+
+  // whitened rows: t and its p lags observed
+  std::vector<arma::uword> wr;
+  for (arma::uword t = p; t < N; ++t) {
+    bool ok = obs[t];
+    for (arma::uword j = 1; ok && j <= p; ++j) ok = obs[t - j];
+    if (ok) wr.push_back(t);
+  }
+  const arma::uword m = wr.size();
+  if (m < Z.n_cols + 10) return pv;
+  auto whiten = [&](const vec &x) {
+    vec out(m);
+    for (arma::uword i = 0; i < m; ++i) {
+      double s = x(wr[i]);
+      for (arma::uword j = 1; j <= p; ++j) s -= best(j - 1) * x(wr[i] - j);
+      out(i) = s;
+    }
+    return out;
+  };
+  auto whitenCols = [&](const mat &A) {
+    mat out(m, A.n_cols);
+    for (arma::uword j = 0; j < A.n_cols; ++j) out.col(j) = whiten(A.col(j));
+    return out;
+  };
+  mat Q, R;
+  if (!arma::qr_econ(Q, R, whitenCols(Z))) return pv;
+  const vec dw = whiten(sd.d);
+  const vec e = dw - Q * (Q.t() * dw); // restricted residuals (no candidate)
+  // the error variance: the full regression's (whitened), else e's
+  double s2 = arma::dot(e, e) / (double)m;
+  if (fitAR) {
+    mat Qf, Rf;
+    if (arma::qr_econ(Qf, Rf, whitenCols(Zfull)) && m > Zfull.n_cols + 10) {
+      const vec ef = dw - Qf * (Qf.t() * dw);
+      s2 = arma::dot(ef, ef) / (double)(m - Zfull.n_cols);
+    }
+  }
+  if (!(s2 > 0)) return pv;
+  for (size_t i = 0; i < cand.size(); ++i) {
+    mat W = whitenCols(X[i]);
+    W -= Q * (Q.t() * W);
+    const vec We = W.t() * e;
+    vec b;
+    if (!arma::solve(b, mat(W.t() * W), We, arma::solve_opts::no_approx)) continue;
+    const double stat = std::max(0.0, arma::dot(We, b)) / s2;
+    pv[i] = isNyquistCycle(cand[i]) ? std::erfc(std::sqrt(stat / 2.0)) : std::exp(-stat / 2.0);
+  }
+  return pv;
+}
+
+ETSResult modelETSCyclesAuto(const vec &y, const ModelETSOptions &opts) {
+  std::vector<std::string> modelStrings = resolveModelInput(opts.model);
+  if (modelStrings.empty())
+    throw std::invalid_argument("modelETS: model must have at least one component (the ES type code)");
+  int s = 12;
+  const ETSType type = parseETSType(modelStrings[0], s);
+  if (!isTrigEtsType(type))
+    throw std::invalid_argument("modelETS: harmonicsOf is only for the trigonometric types (NT, AT, DT)");
+  if (!opts.par0.is_empty()) throw std::invalid_argument("modelETS: par0 can't be given with automatic cycle selection");
+
+  CycleSelection sel;
+  sel.done = true;
+  sel.fundamentals = sortedFundamentals(opts.harmonicsOf);
+  // the candidates (harmonicCandidates()' order) and the seasonality, index
+  // into sel.fundamentals, of each
+  std::vector<double> cand;
+  std::vector<size_t> candSeason;
+  for (size_t i = 0; i < sel.fundamentals.size(); ++i)
+    for (double c : harmonicsOfSeason(sel.fundamentals, i)) {
+      cand.push_back(c);
+      candSeason.push_back(i);
+    }
+
+  // Every fit of the selection: white-noise errors under armaAuto (the
+  // orders are identified on the selected model), no outliers, nothing
+  // reported.
+  const int P = opts.armaAuto ? 0 : opts.armaP, Q = opts.armaAuto ? 0 : opts.armaQ;
+  auto selectionOpts = [&](const std::string &code) {
+    ModelETSOptions o = opts;
+    o.model = modelStrings;
+    std::get<std::vector<std::string>>(o.model)[0] = code;
+    o.armaAuto = false;
+    o.armaP = P;
+    o.armaQ = Q;
+    o.outlier = {0};
+    o.components = false;
+    o.report = false;
+    o.covariance = false;
+    o.infoCriterionRefN = 0;
+    o.exactCriteria = false;
+    o.fixedPar.reset();
+    o.par0.reset();
+    return o;
+  };
+  const std::string trigCode = codeFor(type, {});
+
+  // 1. The screening data (see screeningData(), harmonicScreen()): the
+  // candidates are scored on the detrended series given the cycles kept,
+  // never on a fitted model's innovations. The first screening, with no
+  // cycle, orders sel.candidates.
+  const ETSType trend = trendTypeOf(type);
+  const arma::uword nT = esSlots(trend, 0).size();
+  const ScreeningData sd = screeningData(y, opts.u, sel.fundamentals);
+  auto screen = [&](const std::vector<double> &keptCycles, const std::vector<double> &periods) {
+    return harmonicScreen(sd, keptCycles, periods);
+  };
+  const std::vector<double> pvFirst = screen({}, cand);
+  {
+    std::vector<size_t> order(cand.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return pvFirst[a] < pvFirst[b]; });
+    for (size_t i : order) {
+      sel.candidates.push_back(cand[i]);
+      sel.pValues.push_back(pvFirst[i]);
+    }
+  }
+
+  // 2. The fundamental of every seasonality (below), then forward
+  // selection, the candidates left re-screened given the cycles kept so
+  // far at every step, the strongest one fitted: a cycle already in the
+  // model changes which others still show (with hourly data the daily
+  // pattern hides the weekly harmonics from the first screening). par layout: the trend
+  // parameters, one per seasonality with a cycle (increasing), then ma, ar
+  // and the inputs'. Every parameter is estimated at each step (they are
+  // few: a cycle of a seasonality already in the model adds none), from the
+  // previous estimates; a seasonality's first cycle inserts its starting
+  // value.
+  auto withCycle = [&](const vec &prev, const std::vector<double> &cyc, double c) -> vec {
+    if (prev.is_empty()) return vec();
+    std::vector<double> next = cyc;
+    next.push_back(c);
+    const size_t before = cyc.empty() ? 0 : trigLayout(cyc, opts.harmonicsOf).present.size();
+    const TrigLayout after = trigLayout(next, opts.harmonicsOf);
+    if (after.present.size() == before) return prev;
+    const size_t i = after.season.back();
+    const arma::uword at =
+        nT + (arma::uword)(std::find(after.present.begin(), after.present.end(), i) - after.present.begin());
+    if (prev.n_elem < at) return vec();
+    const vec seed = esInitialPar0Trig(type, after);
+    vec head = prev.head(at), tail = prev.tail(prev.n_elem - at);
+    return arma::join_cols(head, vec{seed(at)}, tail);
+  };
+  const double guard = 1.0 / (1.0 - 1e-3); // modelETSauto's guard for these types
+  auto invertible = [&](const std::vector<double> &cyc, const vec &par) {
+    ModelSpec spec =
+        parseModel({withArmaErrors(buildReducedFormStringTrig(type, trigLayout(cyc, opts.harmonicsOf)), P, Q, false)});
+    auto [numFlag, denFlag] = checkUnitRoots(spec.components[0], par, 1.0, guard);
+    return !numFlag && !denFlag;
+  };
+  const InformationCriterion crit = opts.armaCriterion;
+  std::vector<double> kept;
+  vec keptPar;
+  std::vector<size_t> pool(cand.size()); // indices into cand
+  std::iota(pool.begin(), pool.end(), 0);
+
+  // The fundamental of every seasonality first, fitted together (from the
+  // default seeds) and always kept: the seasonalities are the user's
+  // choice. Searched for, a long one could be lost altogether: an adaptive
+  // level acts on the one-step innovations as a high-pass filter, which
+  // hides a slow cycle (the weekly one of half-hourly data) from the
+  // screening, and a forward search from such a level never finds the
+  // model where the cycle takes over. If that fit fails, the search
+  // starts from the non-seasonal type with this trend (its EML estimates
+  // the seeds of the first fit), the first successful fit kept.
+  {
+    std::vector<size_t> fund;
+    std::vector<double> cyc;
+    for (size_t k = 0; k < cand.size(); ++k)
+      if (cand[k] == sel.fundamentals[candSeason[k]]) {
+        fund.push_back(k);
+        cyc.push_back(cand[k]);
+      }
+    try {
+      ModelETSOptions fo = selectionOpts(trigCode);
+      fo.cycles = cyc;
+      fo.method = "EML";
+      ETSResult fit = modelETS(y, fo);
+      const double score = criterionValue(fit, crit);
+      if (std::isfinite(score) && invertible(cyc, fit.par)) {
+        kept = cyc;
+        keptPar = fit.par;
+        for (size_t k : fund) {
+          sel.tried.push_back(cand[k]);
+          sel.triedPValues.push_back(pvFirst[k]);
+          sel.accepted.push_back(true);
+          sel.scores.push_back(score);
+        }
+        pool.erase(std::remove_if(pool.begin(), pool.end(),
+                                  [&](size_t k) { return std::find(fund.begin(), fund.end(), k) != fund.end(); }),
+                   pool.end());
+      }
+    } catch (...) {
+    }
+  }
+  if (kept.empty()) {
+    try {
+      ModelETSOptions bo = selectionOpts(codeFor(trend, {}));
+      bo.harmonicsOf.clear();
+      bo.method = "EML";
+      keptPar = modelETS(y, bo).par;
+    } catch (...) {
+      keptPar.reset();
+    }
+  }
+
+  // Three failures in a row of a seasonality end the search of its
+  // candidates only: the many strong harmonics of a short period must not
+  // stop the search before a longer period's candidates are tried.
+  std::vector<int> fails(sel.fundamentals.size(), 0);
+  while (!pool.empty()) {
+    std::vector<double> periods;
+    for (size_t k : pool) periods.push_back(cand[k]);
+    const std::vector<double> pv = screen(kept, periods);
+    const size_t ib = (size_t)(std::min_element(pv.begin(), pv.end()) - pv.begin());
+    if (!kept.empty() && !(pv[ib] < 0.05)) break;
+    const size_t season = candSeason[pool[ib]];
+    const double c = cand[pool[ib]];
+    pool.erase(pool.begin() + (std::ptrdiff_t)ib);
+    std::vector<double> cyc = kept;
+    cyc.push_back(c);
+    bool ok = false;
+    double score = arma::datum::nan;
+    ETSResult fit;
+    try {
+      ModelETSOptions fo = selectionOpts(trigCode);
+      fo.cycles = cyc;
+      fo.method = "EML";
+      fo.par0 = withCycle(keptPar, kept, c);
+      fit = modelETS(y, fo);
+      score = criterionValue(fit, crit);
+      ok = std::isfinite(score) && invertible(cyc, fit.par);
+    } catch (...) {
+      ok = false;
+    }
+    bool accept = false;
+    if (ok && kept.empty()) {
+      accept = true;
+    } else if (ok) {
+      // the model kept so far, on the new one's (shorter) sample, with its
+      // parameters and its cycles' initial states counted
+      try {
+        ModelETSOptions ro = selectionOpts(trigCode);
+        ro.cycles = kept;
+        ro.method = "NONE";
+        ro.par0 = keptPar;
+        ro.exactCriteria = true;
+        ro.infoCriterionRefN = (int)fit.infoN;
+        ETSResult r = modelETS(y, ro);
+        penalizeCriteria(r.AIC, r.AICc, r.SBC, r.HQC, r.infoN, (int)keptPar.n_elem + cycleStateCount(kept));
+        accept = score < criterionValue(r, crit);
+      } catch (...) {
+        accept = false;
+      }
+    }
+    sel.tried.push_back(c);
+    sel.triedPValues.push_back(pv[ib]);
+    sel.accepted.push_back(accept);
+    sel.scores.push_back(score);
+    if (accept) {
+      kept = cyc;
+      keptPar = fit.par;
+      fails[season] = 0;
+    } else if (!kept.empty() && ++fails[season] >= 3) {
+      pool.erase(std::remove_if(pool.begin(), pool.end(), [&](size_t k) { return candSeason[k] == season; }),
+                 pool.end());
+    }
+  }
+  if (kept.empty()) throw std::runtime_error("modelETS: no fit of the cycle selection succeeded");
+
+  // 4. The selected cycles by decreasing period, with every option, from
+  // the last fit's estimates (the parameters don't depend on the order of
+  // the cycles).
+  std::vector<double> sorted = kept;
+  std::stable_sort(sorted.begin(), sorted.end(), std::greater<double>());
+  sel.selected = sorted;
+
+  ModelETSOptions fo = opts;
+  fo.cycles = sorted;
+  if (!opts.armaAuto) fo.par0 = keptPar; // (automatic ARMA identification starts on its own)
+  ETSResult res = modelETS(y, fo);
+  res.cycleSelection = sel;   // (the selection is in cycleSelection, not in the table)
+  return res;
+}
+
 } // namespace
 
 AutoETSResult modelETSauto(const vec &y, const AutoETSOptions &opts) {
   // Same seasonalPeriods convention as modelETS() itself: sorted, no
-  // repeats, so seasonal<i> (when 2+ periods are used) belongs to the
+  // repeats, so season<i> (when 2+ periods are used) belongs to the
   // i-th smallest one. Periods <= 1 carry no seasonality and are dropped,
   // so {1} (or {}) leaves only the non-seasonal types, as a scalar period
   // <= 1 did before seasonalPeriods became a vector.
@@ -1843,6 +3279,20 @@ AutoETSResult modelETSauto(const vec &y, const AutoETSOptions &opts) {
   std::sort(seasonalPeriods.begin(), seasonalPeriods.end());
   if (std::adjacent_find(seasonalPeriods.begin(), seasonalPeriods.end()) != seasonalPeriods.end())
     throw std::invalid_argument("modelETSauto: seasonalPeriods must not contain repeated periods");
+  // Trigonometric seasonality (AutoETSOptions::harmonicsOf, the periods of
+  // the seasonalities, with the cycles given in cycles or, cycles empty,
+  // selected): NT/AT/DT instead of NA/AA/DA; seasonalPeriods (else the
+  // longest period of harmonicsOf) only for Box-Cox.
+  std::vector<double> cycles = opts.cycles; // with the selection, set once selected
+  const bool trigMode = !opts.harmonicsOf.empty();
+  const bool selectCyclesMode = trigMode && cycles.empty();
+  if (!cycles.empty() && !trigMode)
+    throw std::invalid_argument("modelETSauto: cycles need the periods of their seasonalities (harmonicsOf)");
+  if (!cycles.empty()) trigLayout(cycles, opts.harmonicsOf); // validates them
+  if (selectCyclesMode) harmonicCandidates(opts.harmonicsOf); // validates them
+  std::vector<int> boxcoxPeriods = seasonalPeriods;
+  if (trigMode && boxcoxPeriods.empty())
+    boxcoxPeriods.push_back((int)std::lround(*std::max_element(opts.harmonicsOf.begin(), opts.harmonicsOf.end())));
 
   // Box-Cox, identical mechanism/convention to modelTFauto's own (see
   // autoarima.cpp) -- reused directly rather than reimplemented.
@@ -1851,9 +3301,9 @@ AutoETSResult modelETSauto(const vec &y, const AutoETSOptions &opts) {
   double lambda = 1.0;
   if (opts.boxcox != BoxCoxMode::None) {
     if (opts.boxcox == BoxCoxMode::Auto) {
-      int period = seasonalPeriods.empty()
+      int period = boxcoxPeriods.empty()
                        ? 2
-                       : *std::max_element(seasonalPeriods.begin(), seasonalPeriods.end());
+                       : *std::max_element(boxcoxPeriods.begin(), boxcoxPeriods.end());
       lambda = guerreroLambda(y, period, opts.boxcoxSearchLower, opts.boxcoxSearchUpper);
     } else if (opts.boxcox == BoxCoxMode::LogLevelTest) {
       // Gómez & Maravall's log/level test, exactly as modelTFauto uses it:
@@ -1862,7 +3312,7 @@ AutoETSResult modelETSauto(const vec &y, const AutoETSOptions &opts) {
       // corrected; every ES type is then fitted on the chosen scale.
       // logLevelTest() already generalizes to several seasonal periods
       // (autoarima.cpp), so seasonalPeriods is passed through unchanged.
-      lambda = logLevelTest(y, seasonalPeriods, opts.optimizer).preferLogs ? 0.0 : 1.0;
+      lambda = logLevelTest(y, boxcoxPeriods, opts.optimizer).preferLogs ? 0.0 : 1.0;
     } else {
       lambda = opts.boxcoxLambda;
     }
@@ -1870,7 +3320,9 @@ AutoETSResult modelETSauto(const vec &y, const AutoETSOptions &opts) {
     boxcoxApplied = true;
   }
 
-  std::vector<ETSType> types = applicableTypes(seasonalPeriods);
+  std::vector<ETSType> types = trigMode ? std::vector<ETSType>{ETSType::NN, ETSType::AN, ETSType::DN, ETSType::NT,
+                                                               ETSType::AT, ETSType::DT}
+                                        : applicableTypes(seasonalPeriods);
 
   // Fixed TF inputs (AutoETSOptions::u/inputModels): the same components
   // are appended after the ES code in every candidate and the final refit.
@@ -1889,7 +3341,7 @@ AutoETSResult modelETSauto(const vec &y, const AutoETSOptions &opts) {
 
   // rescore: no estimation, the criteria of the model at `par` (with its
   // own parameter penalty) over the last refN residuals.
-  auto fitOne = [&](ETSType type, int refN, const vec &par, bool rescore) -> AutoETSCandidate {
+  auto fitOneBy = [&](ETSType type, int refN, const vec &par, bool rescore, const char *fitMethod) -> AutoETSCandidate {
     AutoETSCandidate c;
     c.type = type;
     c.code = codeFor(type, seasonalPeriods);
@@ -1901,15 +3353,23 @@ AutoETSResult modelETSauto(const vec &y, const AutoETSOptions &opts) {
     // NN/AN/DN (buildReducedFormStringGeneral only knows NA/AA/DA), so this
     // must stay empty for those, not just "unused."
     if (isSeasonalEtsType(type)) eopts.seasonalPeriods = seasonalPeriods;
+    if (isTrigEtsType(type)) {
+      eopts.cycles = cycles;
+      eopts.harmonicsOf = opts.harmonicsOf;
+    }
     // Always CML here, regardless of opts.method (used only by the final
     // refit below) -- see the Pass 1/Pass 2 comment above for why this is
     // required for the cross-type comparison to be valid, not just a speed
     // choice (mirrors modelTFauto's own stepwise search, which is likewise
     // always CML regardless of any final-fit method setting).
-    eopts.method = rescore ? "NONE" : "CML";
+    // (A trigonometric candidate whose conditional fit the guard below
+    // rejects is refitted by exact ML, and in trigonometric mode every
+    // candidate is fitted by exact ML: see fitOne.)
+    eopts.method = rescore ? "NONE" : fitMethod;
     eopts.outlier = {0};
     eopts.optimizer = opts.optimizer;
     eopts.infoCriterionRefN = refN;
+    eopts.exactCriteria = trigMode; // trigonometric mode: exact criteria (EML fits, and their re-scoring)
     eopts.bounds = opts.bounds;
     eopts.armaP = opts.armaP;
     eopts.armaQ = opts.armaQ;
@@ -1919,7 +3379,10 @@ AutoETSResult modelETSauto(const vec &y, const AutoETSOptions &opts) {
     eopts.covariance = false; // standard errors never read
     try {
       ETSResult res = modelETS(yWork, eopts);
-      if (rescore) penalizeCriteria(res.AIC, res.AICc, res.SBC, res.HQC, res.infoN, (int)par.n_elem);
+      // (a trigonometric type's cycles' initial states counted too, as its fits count them)
+      if (rescore)
+        penalizeCriteria(res.AIC, res.AICc, res.SBC, res.HQC, res.infoN,
+                         (int)par.n_elem + (isTrigEtsType(type) ? cycleStateCount(cycles) : 0));
       // Reject a candidate whose fitted noise component is near-unit-root /
       // non-invertible -- the same guard modelTFauto's own stepwise search
       // applies (autoarima.cpp's evaluateCandidate(), via checkUnitRoots()).
@@ -1948,10 +3411,42 @@ AutoETSResult modelETSauto(const vec &y, const AutoETSOptions &opts) {
       // |z|^168 = 1 - 2.6e-4). With the margin every seasonal type was
       // rejected there and the search fell back to a non-seasonal one.
       const double lagScale = isSeasonalEtsType(type) ? (double)seasonalPeriods.back() : 1.0;
-      ModelSpec spec =
-          parseModel({withArmaErrors(naturalReducedFormFor(type, seasonalPeriods), opts.armaP, opts.armaQ, false)});
-      auto [numFlag, denFlag] = checkUnitRoots(spec.components[0], res.par, lagScale, 1.0 - 1e-6);
-      if (numFlag || denFlag) {
+      // A trigonometric type's MA has no seasonal lag structure (lag scale
+      // 1), and roots on the circle are legitimate there: a cycle
+      // parameter at 0 is a fixed harmonic (no box keeps the cycle
+      // parameters off it, as the usual bounds keep a seasonal's), and the
+      // exact fit's invertibility penalty leaves its estimates within ~1e-3
+      // of the circle. Only roots clearly inside are rejected: |z| < 1 - 1e-3.
+      const double threshold = isTrigEtsType(type) ? 1.0 / (1.0 - 1e-3) : 1.0 - 1e-6;
+      bool reject;
+      if (isTrigEtsType(type)) {
+        // the roots of the expanded numerator are unreliable with many
+        // clustered cycles (spurious moduli of 0.73 for roots within 1e-6 of
+        // the circle); its factored form gives them accurately (the ARMA
+        // errors' natural coefficients back to the callback's coordinates;
+        // the AR part, DT's damping included, judged by the same threshold)
+        const TrigLayout lay = trigLayout(cycles, opts.harmonicsOf);
+        const arma::uword n0 = esSlotsTrig(type, lay).size();
+        const int P = opts.armaP, Q = opts.armaQ;
+        vec x = res.par;
+        if (P + Q > 0 && x.n_elem >= n0 + (arma::uword)(P + Q))
+          x.subvec(n0, n0 + P + Q - 1) = armaNaturalToCoords(res.par.subvec(n0, n0 + P + Q - 1), P, Q);
+        FactoredNoise fn;
+        reject = !trigFactoredNoise(type, lay, false, P, Q)(x, fn) || !(factoredMaxInverseRoot(fn) <= threshold);
+        if (!reject) {
+          arma::cx_vec arRoots;
+          Poly a = fn.ar;
+          if (a.n_elem > 1) arRoots = arma::roots(a);
+          reject = arRoots.n_elem > 0 && !(arma::max(arma::abs(arRoots)) <= threshold);
+        }
+      } else {
+        ModelSpec spec = parseModel(
+            {withArmaErrors(naturalReducedFormFor(type, seasonalPeriods, cycles, opts.harmonicsOf), opts.armaP,
+                            opts.armaQ, false)});
+        auto [numFlag, denFlag] = checkUnitRoots(spec.components[0], res.par, lagScale, threshold);
+        reject = numFlag || denFlag;
+      }
+      if (reject) {
         c.ok = false;
         return c;
       }
@@ -1965,13 +3460,48 @@ AutoETSResult modelETSauto(const vec &y, const AutoETSOptions &opts) {
     }
     return c;
   };
+  // A trigonometric candidate whose conditional fit is rejected is refitted
+  // by exact ML, and scored the same way (the criteria come from the
+  // conditional residuals' variance for any method, and Pass 2 re-scores
+  // on the common sample as for the others): the conditional likelihood
+  // has no invertibility penalty and its trigonometric fits often end
+  // non-invertible (MA roots 0.986-0.997 on airpas' six harmonics and
+  // hourly demand), which left only NN/AN/DN; the exact one (with the
+  // penalty weight 100) ends on or just off the circle. Where the
+  // conditional fit is invertible it is kept, as for the other types
+  // (NT{12,6} on airpas: AICc -4.63, against -1.99 at the exact fit).
+  // In trigonometric mode every candidate is fitted by EML and scored by the
+  // exact likelihood's criteria (AutoETSOptions::cycles): the conditional
+  // criteria of the trigonometric fits on the invertibility boundary were
+  // dominated by the zero-presample transients (hourly demand: DN won).
+  auto fitOne = [&](ETSType type, int refN, const vec &par, bool rescore) -> AutoETSCandidate {
+    if (trigMode) return fitOneBy(type, refN, par, rescore, "EML");
+    AutoETSCandidate c = fitOneBy(type, refN, par, rescore, "CML");
+    if (!rescore && !c.ok && isTrigEtsType(type)) c = fitOneBy(type, refN, par, rescore, "EML");
+    return c;
+  };
+  // Re-scores the successful candidates on their common (minimum) sample.
+  auto rescoreCommon = [&](std::vector<AutoETSCandidate> &cands) {
+    double commonN = -1;
+    for (auto &c : cands)
+      if (c.ok && (commonN < 0 || c.infoN < commonN)) commonN = c.infoN;
+    if (commonN <= 0) return;
+    for (auto &c : cands) {
+      if (!c.ok) continue;
+      AutoETSCandidate rescored = fitOne(c.type, (int)commonN, c.par, true);
+      if (rescored.ok) c = rescored;
+      else c.ok = false;
+    }
+  };
 
   // Pass 1: fit every applicable type at its own native sample size (each
   // ES type implies a different differencing/presample-loss pattern, per
   // the reduced-form strings above -- so these scores
   // aren't yet comparable to each other).
   //
-  // Both this pass and Pass 2 below fit via CML (fitOne hardcodes it),
+  // Both this pass and Pass 2 below fit via CML (fitOne hardcodes it; the
+  // exception, a trigonometric candidate whose CML fit is rejected, is
+  // refitted by EML but still scored by the CML residuals' criteria),
   // never the per-call opts.method -- not just for speed, but because CML
   // is what makes the cross-type comparison valid in the first place. A
   // one-step-ahead CML residual at time t, Delta^d y_t - its prediction,
@@ -1988,47 +3518,73 @@ AutoETSResult modelETSauto(const vec &y, const AutoETSOptions &opts) {
   // `finiteE.tail(...)` -- and every candidate's residual series ends at
   // the same final observation, so "same count from the end" already means
   // "same actual time indices" for all of them).
-  // EML does not have this property: its first few likelihood terms come
-  // from the differenced series' own *unconditional* (stationary) initial
-  // distribution via Durbin-Levinson, not from conditioning on the true
-  // raw-y history, so two EML fits with different d are comparing a few
-  // boundary terms that aren't the same random variable even on a common
-  // sample size -- a real, if second-order (boundary-only), effect. Using
-  // CML here sidesteps it entirely, exactly mirroring modelTFauto's own
-  // stepwise search, which is likewise always CML regardless of any
+  // The exact likelihood's terms (ModelTFOptions::exactCriteria) have the
+  // same property: the differenced series' exact prediction error at t is
+  // y_t's given all of y's past (unit Jacobian, the diffuse likelihood), so
+  // on a common trailing window they compare the same random variables
+  // too, without the conditional residuals' zero-presample transients; the
+  // trigonometric mode uses them. Otherwise CML, mirroring modelTFauto's
+  // own stepwise search, which is likewise always CML regardless of any
   // final-fit method setting (see autoarima.h's OptimizerMethod/HR comment
   // and autoarima.cpp). opts.method (default "EML") still governs only the
   // final refit of the winning type below, same as modelTFauto's own final
   // refit is EML regardless of how its search scored candidates.
+  //
+  // Pass 2 (rescoreCommon): put every successful candidate on a common
+  // sample size (the minimum infoN actually achieved among them), then
+  // re-rank by the now-common-N score -- exactly modelTFauto's own
+  // common-sample-size step (see autoarima.cpp). No re-fit:
+  // infoCriterionRefN doesn't change what is fitted, only which residuals
+  // count toward the criteria, so each candidate is re-evaluated at its
+  // pass-1 par (method "NONE") and given back its own parameter penalty
+  // (penalizeCriteria) -- the same as modelTFauto's own pass.
+  //
+  // With harmonicsOf the cycles are selected first: NN/AN/DN are fitted and
+  // compared, the cycles selected with the trigonometric type of the best
+  // one's trend (modelETS with harmonicsOf), and then NT/AT/DT fitted with
+  // them; all six compared as usual.
   std::vector<AutoETSCandidate> tried;
-  for (ETSType t : types) tried.push_back(fitOne(t, 0, vec(), false));
-
-  // Pass 2: put every successful candidate on a common sample size (the
-  // minimum infoN actually achieved among them), then re-rank by the
-  // now-common-N score -- exactly modelTFauto's own common-sample-size
-  // step (see autoarima.cpp), and -- now that Pass 1/2 both fit via CML --
-  // actually rigorous, not just equal-N, per the comment above.
-  // No re-fit: infoCriterionRefN doesn't change what is fitted, only which
-  // residuals count toward the criteria, so each candidate is re-evaluated
-  // at its pass-1 par (method "NONE") and given back its own parameter
-  // penalty (penalizeCriteria) -- the same as modelTFauto's own pass. It
-  // used to re-fit every candidate, warm-started from that par.
-  double commonN = -1;
-  for (auto &c : tried)
-    if (c.ok && (commonN < 0 || c.infoN < commonN)) commonN = c.infoN;
-  if (commonN > 0) {
-    for (auto &c : tried) {
-      if (!c.ok) continue;
-      AutoETSCandidate rescored = fitOne(c.type, (int)commonN, c.par, true);
-      if (rescored.ok) c = rescored;
-      else c.ok = false;
-    }
+  CycleSelection selection;
+  ETSType selType = ETSType::NT; // the type the cycles were selected with,
+  vec selPar;                    // and its fit (the start of that candidate)
+  if (selectCyclesMode) {
+    for (ETSType t : {ETSType::NN, ETSType::AN, ETSType::DN}) tried.push_back(fitOne(t, 0, vec(), false));
+    std::vector<AutoETSCandidate> trends = tried;
+    rescoreCommon(trends);
+    const AutoETSCandidate *bestTrend = nullptr;
+    for (auto &c : trends)
+      if (c.ok && (!bestTrend || c.score < bestTrend->score)) bestTrend = &c;
+    selType = trigTypeOf(bestTrend ? bestTrend->type : ETSType::NN);
+    ModelETSOptions so;
+    so.model = modelFor(codeFor(selType, seasonalPeriods));
+    so.u = opts.u;
+    so.harmonicsOf = opts.harmonicsOf;
+    so.method = "EML";
+    so.outlier = {0};
+    so.optimizer = opts.optimizer;
+    so.bounds = opts.bounds;
+    so.armaP = opts.armaP;
+    so.armaQ = opts.armaQ;
+    so.armaCriterion = opts.infoCriterion;
+    so.components = false;
+    so.report = false;
+    so.covariance = false;
+    ETSResult sres = modelETS(yWork, so);
+    cycles = sres.cycles;
+    selection = sres.cycleSelection;
+    selPar = sres.par;
   }
+  for (ETSType t : types)
+    if (!selectCyclesMode || isTrigEtsType(t))
+      tried.push_back(fitOne(t, 0, selectCyclesMode && t == selType ? selPar : vec(), false));
+  rescoreCommon(tried);
 
   AutoETSResult result;
   result.tried = tried;
   result.boxcoxApplied = boxcoxApplied;
   result.boxcoxLambda = lambda;
+  if (trigMode) result.cycles = cycles;
+  result.cycleSelection = selection;
 
   const AutoETSCandidate *best = nullptr;
   for (auto &c : tried)
@@ -2073,6 +3629,10 @@ AutoETSResult modelETSauto(const vec &y, const AutoETSOptions &opts) {
   finalOpts.model = modelFor(best->code);
   finalOpts.u = opts.u;
   if (isSeasonalEtsType(best->type)) finalOpts.seasonalPeriods = seasonalPeriods;
+  if (isTrigEtsType(best->type)) {
+    finalOpts.cycles = cycles;
+    finalOpts.harmonicsOf = opts.harmonicsOf;
+  }
   finalOpts.method = opts.method;
   finalOpts.outlier = {0};
   finalOpts.optimizer = opts.optimizer;
@@ -2083,11 +3643,22 @@ AutoETSResult modelETSauto(const vec &y, const AutoETSOptions &opts) {
   finalOpts.armaCriterion = opts.infoCriterion;
   // the default largest order from the series' periods, also when the
   // selected type is not seasonal
-  finalOpts.armaMaxOrder = opts.armaMaxOrder >= 0 ? opts.armaMaxOrder : defaultArmaMaxOrder(seasonalPeriods);
+  // (from the cycles, the shortest rounded down, in trigonometric mode)
+  std::vector<int> armaPeriods = seasonalPeriods;
+  if (trigMode) {
+    armaPeriods.clear();
+    for (double p : cycles) armaPeriods.push_back((int)std::floor(p));
+  }
+  finalOpts.armaMaxOrder = opts.armaMaxOrder >= 0 ? opts.armaMaxOrder : defaultArmaMaxOrder(armaPeriods);
   finalOpts.components = opts.components;
   finalOpts.nofs.empty = false;
   finalOpts.nofs.isCount = true;
   finalOpts.nofs.count = (double)opts.h;
+  // (In trigonometric mode the candidates are EML fits, so with method EML
+  // the final fit starts from the winner's estimates: the same likelihood,
+  // and covpar comes from the observed Hessian now, so the objection above
+  // no longer applies; long-cycle fits from the default seeds take seconds.)
+  if (trigMode && !opts.armaAuto && opts.method == "EML") finalOpts.par0 = best->par;
   result.fit = modelETS(yWork, finalOpts);
 
   return result;

@@ -2,7 +2,7 @@ Package: tsengine
 Type: Package
 Title: Transfer Function and Box-Jenkins Time Series Modeling
 Version: 0.1.0
-Authors@R: person("Diego", "J. Pedregal", email = "djpt999@gmail.com",
+Authors@R: person("Diego", "J. Pedregal", email = "diego.pedregal@uclm.es",
     role = c("aut", "cre"))
 Description: Fits Box-Jenkins ARIMA and multi-input transfer-function
     (ARIMAX) models by (conditional or exact) maximum likelihood, with

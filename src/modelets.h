@@ -12,7 +12,7 @@
  * too. A second pass -- the innovations (single source of error)
  * recursions from a least-squares initial state, without the full state
  * space (see innovationsDecompose() in modelets.cpp) -- then decomposes the
- * (TF-input-corrected) series into level/seasonal/irregular components,
+ * (TF-input-corrected) series into level/[slope/]seasonal/irregular components,
  * with the errors at missing observations estimated as well (smoothed
  * components).
  ************************************/
@@ -21,11 +21,13 @@
 
 namespace tf {
 
-// The six ES model shapes, parsed from a code like "AA12":
+// The ES model shapes, parsed from a code like "AA12":
 // first letter -- N(one)/A(dditive)/D(amped) trend; second letter --
-// N(one)/A(dditive) seasonal; trailing digits -- the seasonal period
-// (default 12), meaningless for the no-seasonal types.
-enum class ETSType { NN, AN, DN, NA, AA, DA };
+// N(one)/A(dditive)/T(rigonometric) seasonal; trailing digits -- the
+// seasonal period (default 12), meaningless for the no-seasonal types and
+// not allowed for the trigonometric ones (their cycles come from
+// ModelETSOptions::cycles/harmonicsOf).
+enum class ETSType { NN, AN, DN, NA, AA, DA, NT, AT, DT };
 
 // Parameter restrictions for modelETS. None (default): the reduced form's
 // coefficients are unrestricted.
@@ -69,14 +71,88 @@ struct ModelETSOptions {
   // trailing digits (e.g. "DA12"). A vector of 2+ periods (e.g. {7,
   // 365}) switches NA/AA/DA (only -- there's no NN/AN/DN analog, since
   // those have no seasonal component at all) onto a programmatically-
-  // expanded reduced form with one free `seasonal<i>` parameter per period;
-  // the periods are sorted, so seasonal<i> belongs to the i-th smallest
-  // one (this keeps `par` in level[, slope][, damp], seasonal1..K order).
+  // expanded reduced form with one free `season<i>` parameter per period;
+  // the periods are sorted, so season<i> belongs to the i-th smallest
+  // one (this keeps `par` in level[, slope][, damp], season1..K order).
   // Repeated periods throw. A single-element vector is equivalent to the
   // single-period path at that period (the type code's own digits, if
   // any, are then ignored). `ETSBounds::Usual` works for any K (see
   // ETSBounds). `ETSResult::comp` gets one seasonal column per period.
   std::vector<int> seasonalPeriods;
+  // Trigonometric seasonality (types NT/AT/DT; harmonicsOf required there,
+  // neither field allowed otherwise). harmonicsOf: the periods m_1 < ... <
+  // m_K of the seasonalities (real, >= 2, distinct; sorted here). cycles:
+  // the periods of the cycles, each one harmonic of two states rotating at
+  // frequency lambda = 2*pi/p (p = 2, the Nyquist frequency, has a single
+  // state):
+  //   s_t  =  cos(lambda) s_{t-1} + sin(lambda) s*_{t-1} + g_1 d_t
+  //   s*_t = -sin(lambda) s_{t-1} + cos(lambda) s*_{t-1} + g_2 d_t,
+  // s_{t-1} entering the one-step prediction, as in TBATS (De Livera,
+  // Hyndman & Snyder 2011). Every cycle is a harmonic p = m_i/k of one
+  // seasonality i, with period above m_{i-1} (with {24, 168}: 168/k for k =
+  // 1..6 and 24/k for k = 1..12; a cycle that is no such harmonic throws),
+  // and its gains come from that seasonality's single smoothing parameter
+  // season<i> (i = its rank in harmonicsOf, from 1):
+  //   g_1 = (2/m_i) season<i> cos(lambda), g_2 = -(2/m_i) season<i> sin(lambda)
+  // (g_1 = -season<i>/m_i at p = 2), the phase of the standard seasonal
+  // model; with all the harmonics of m, NT with (level, season1) is NA with
+  // period m and (level - season1/m, season1). par: level[, slope][, damp],
+  // then season<i> for each seasonality with a cycle, i increasing.
+  // ETSBounds::Usual restricts level, slope and damp as for the other
+  // types; the seasonal parameters are free (the exact likelihood's
+  // invertibility penalty, with weight 100 for these types --
+  // ModelTFOptions::invertibilityWeight --, keeps the fit invertible). The
+  // information criteria count the cycles' initial states as parameters
+  // (two per cycle, one at p = 2; ModelTFOptions::criterionExtraParams), as
+  // a harmonic added to a seasonality adds no smoothing parameter. The
+  // decomposition (ETSResult::comp) has one column per seasonality with
+  // cycles, season<i> (named as its parameter), the sum of its cycles'
+  // parts of y_t, s_{t-1} + g_1 d_t each.
+  //
+  // cycles empty: the cycles are selected among the harmonics of
+  // harmonicsOf (par0 not allowed). Steps (see modelETSCyclesAuto() in
+  // modelets.cpp):
+  //   1. screening data: y and the inputs minus their centred moving
+  //      averages of length L, the longest period rounded (2xL for even
+  //      L; not detrended, with a linear trend in the regression, when
+  //      N <= 2L + 20). That trend estimate cancels every harmonic of L,
+  //      so the detrended series keeps them all; the one-step innovations
+  //      of a model with an adaptive level, screened until 2026-11-09,
+  //      are high-passed and hid slow cycles (weekly ones of half-hourly
+  //      data). A candidate's p-value is the score test of adding its
+  //      cosine and sine (cosine at period 2) to the regression of the
+  //      detrended y on a constant, the detrended inputs and the cycles
+  //      kept, with AR errors (an AR(p <= 10, AIC) fitted to that
+  //      regression's residuals whitens everything: GLS), chi-square with
+  //      2 (1) degrees of freedom, missing values dropping out. The first
+  //      screening (no cycle) gives CycleSelection::pValues;
+  //   2. the fundamental of every seasonality (the period itself, m_i/1),
+  //      fitted together by EML from the default seeds, always kept: the
+  //      seasonalities are the user's choice. If that fit fails, step 3
+  //      starts from the non-seasonal type with the same trend (NN for NT,
+  //      AN for AT, DN for DT) fitted by EML, its first successful fit
+  //      kept;
+  //   3. forward selection: the candidates left are screened given the
+  //      cycles kept (step 1), and the
+  //      strongest, if its p-value is below 0.05, is added to the cycles
+  //      kept and kept when that improves armaCriterion (from the exact
+  //      likelihood, ModelTFOptions::exactCriteria, both models on the
+  //      larger one's sample, the cycles' initial states counted; fits by
+  //      EML, each started from the previous one's estimates, every
+  //      parameter estimated); three failures in a row of a seasonality
+  //      drop its remaining candidates (the others are still searched);
+  //      until no candidate is left or none is significant;
+  //   4. the selected cycles, by decreasing period, fitted with every other
+  //      option (method, outliers, ARMA identification...) as if given.
+  // ETSResult::cycles and cycleSelection hold the outcome.
+  std::vector<double> cycles;
+  std::vector<double> harmonicsOf;
+  // ModelTFOptions::exactCriteria (criteria from the exact likelihood also
+  // for "CML"/"NONE").
+  bool exactCriteria = false;
+  // Parameters held at their par0 values (positions in par; par0 required):
+  // ModelTFOptions::fixedPar.
+  arma::uvec fixedPar;
   // false: skip the decomposition entirely (no seed, no missing-error
   // solve); ETSResult::comp and compNames come back empty. Everything else
   // (par, forecasts, criteria, table) is unaffected.
@@ -124,21 +200,37 @@ struct ModelETSOptions {
   // already carries; the cap of 6 keeps long periods (52, 168, 365) from
   // grids of thousands of models and joint fits of very high orders.
   int armaMaxOrder = -1;
-  InformationCriterion armaCriterion = InformationCriterion::AICc; // armaAuto's criterion
+  InformationCriterion armaCriterion = InformationCriterion::AICc; // armaAuto's and harmonicsOf's criterion
+};
+
+// The automatic selection of the cycles (ModelETSOptions::harmonicsOf).
+struct CycleSelection {
+  bool done = false;
+  std::vector<double> fundamentals; // harmonicsOf, sorted
+  std::vector<double> candidates;   // every harmonic, by increasing p-value of the first screening
+  std::vector<double> pValues;      // their p-values in the first screening (detrended series, no cycle)
+  std::vector<double> tried;        // the candidates fitted, in order: the fundamentals first (fitted together, always kept)
+  std::vector<double> triedPValues; // the p-value of each when tried (given the cycles kept by then; the fundamentals': the first screening's)
+  std::vector<bool> accepted;       // whether each was kept
+  std::vector<double> scores;       // the criterion of each fit tried (on its own sample)
+  std::vector<double> selected;     // the cycles kept, by decreasing period
 };
 
 struct ETSResult {
   vec e;                  // residuals, padded at the front with their own mean back up to length N
   vec py;                 // forecasts -- always modelTF's own (the ARIMA reduced form's)
   vec stdpy;               // forecast standard deviations -- always modelTF's own
-  // N x (2+max(K,1)+Nu): level, seasonal (one column per period when there
-  // are K >= 2: seasonal1..K, smallest period first), irregular, [TF
-  // contributions...]; column names in compNames. The irregular is NaN at
+  // N x Ncols: level, slope (types with a trend), season1..K (seasonal
+  // types, one column per period, smallest period first; trigonometric
+  // types, one per seasonality with cycles, the sum of its harmonics),
+  // irregular, [TF
+  // contributions...]; column names in compNames. The slope is a state,
+  // not a part of y: the other columns sum to y. The irregular is NaN at
   // missing observations.
   mat comp;                // empty when ModelETSOptions::components is false
   std::vector<std::string> compNames;
   mat tfout;               // modelTF's own: the contribution of each input (outlier terms included), on y's scale
-  vec par;                 // level/slope/damp/seasonal (first-appearance order), then ma/ar (armaQ/armaP), then the inputs
+  vec par;                 // level/slope/damp/season<i> (first-appearance order), then ma/ar (armaQ/armaP), then the inputs
   mat covpar;
   vec y0;
   std::string table;       // modelTF's own report table, retitled "Exponential Smoothing Estimation Results"
@@ -147,6 +239,7 @@ struct ETSResult {
   // parsing `table`; modelETSauto() below uses these directly.
   double AIC = 0, AICc = 0, SBC = 0, HQC = 0, obj = 0;
   double infoN = 0;
+  vec innovations; // modelTF's (TFResult::innovations), padded at the front with NaN up to length N
   int convergenceFlag = 0;
   std::string convergence;
   std::vector<std::string> atBound; // held on a bound: ES parameters (ETSBounds::Usual), "ma<j>"/"ar<j>" (partial autocorrelation j)
@@ -159,9 +252,17 @@ struct ETSResult {
   bool armaIdentified = false;
   int armaMaxOrder = 0, armaHrP = 0, armaHrQ = 0;
   double armaScoreWhite = arma::datum::nan, armaScoreArma = arma::datum::nan;
+  std::vector<double> cycles;    // the cycles fitted (trigonometric types), in the order of comp's columns
+  CycleSelection cycleSelection; // ModelETSOptions's cycle selection only (done true)
 };
 
 ETSResult modelETS(const vec &y, const ModelETSOptions &opts);
+
+// The candidate cycles of ModelETSOptions::harmonicsOf: for each period m_i
+// (sorted), its harmonics m_i/k, k = 1, 2, ..., of period at least 2 and
+// above m_{i-1} (period 2 exactly 2), in that order. Throws on a period
+// below 2 or repeated.
+std::vector<double> harmonicCandidates(const std::vector<double> &fundamentals);
 
 // The decomposition of a fitted ES model (ETSResult::comp/compNames), from
 // the pieces of the fit: the series it was fitted to (`y`), its type code
@@ -170,10 +271,15 @@ ETSResult modelETS(const vec &y, const ModelETSOptions &opts);
 // (ETSResult::tfout, at least y.n_elem rows), and its ARMA orders
 // (ETSResult::armaP/armaQ; par then holds ma1..maq, ar1..arp after the ES
 // parameters). Exactly what modelETS with components = true computes,
-// without fitting anything: for a fit made with components = false.
+// without fitting anything: for a fit made with components = false. For a
+// trigonometric type, `cycles` and `harmonicsOf` (ModelETSOptions's;
+// seasonalPeriods empty) and the columns level, [slope,] season<i> (one per
+// seasonality of harmonicsOf with cycles, the sum of its harmonics),
+// irregular, inputs.
 void etsDecompose(const vec &y, const std::string &code, const std::vector<int> &seasonalPeriods,
                   const vec &par, const mat &tfout, mat &comp, std::vector<std::string> &compNames, int armaP = 0,
-                  int armaQ = 0);
+                  int armaQ = 0, const std::vector<double> &cycles = {},
+                  const std::vector<double> &harmonicsOf = {});
 
 // modelETSauto: automatic ES *type* selection -- fits every ES shape
 // applicable to `y` (NN/AN/DN always; NA/AA/DA too when
@@ -231,6 +337,24 @@ struct AutoETSOptions {
   // the selected type is not seasonal).
   bool armaAuto = false;
   int armaMaxOrder = -1;
+  // Trigonometric seasonality (ModelETSOptions::harmonicsOf/cycles):
+  // harmonicsOf non-empty (the periods of the seasonalities), the seasonal
+  // candidates are NT/AT/DT instead of NA/AA/DA (NN/AN/DN still compete with
+  // them); seasonalPeriods then only sets the Box-Cox period (Guerrero's
+  // blocks, the log/level test's airline model; the longest period of
+  // harmonicsOf, rounded, when empty), and the default ARMA order comes from
+  // the cycles (the shortest, rounded down). With cycles given, NT/AT/DT
+  // have those; with cycles empty they are selected: NN/AN/DN are fitted
+  // first, the cycles are selected with the trigonometric type of the best
+  // one's trend (AN -> AT), and NT/AT/DT with those cycles then compete.
+  // In this mode every candidate is fitted by EML and compared by the exact
+  // likelihood's criteria on the common sample (ModelTFOptions::
+  // exactCriteria; the conditional criteria of the trigonometric fits,
+  // which end on or next to the invertibility boundary, are dominated by
+  // the zero-presample transients and couldn't rank them).
+  // AutoETSResult::cycles/cycleSelection hold the outcome.
+  std::vector<double> cycles;
+  std::vector<double> harmonicsOf;
 };
 
 // One ES type tried, and how it fared. `par` is kept (not just the
@@ -253,6 +377,8 @@ struct AutoETSResult {
   std::vector<AutoETSCandidate> tried;  // every ES type tried, for inspection
   bool boxcoxApplied = false;
   double boxcoxLambda = 1.0;            // meaningful only when boxcoxApplied; see boxcox()/boxcoxInv() (autoarima.h) to convert `fit` back
+  std::vector<double> cycles;           // trigonometric mode: the cycles of NT/AT/DT (given or selected)
+  CycleSelection cycleSelection;        // AutoETSOptions's cycle selection only
 };
 
 AutoETSResult modelETSauto(const vec &y, const AutoETSOptions &opts);

@@ -11,6 +11,18 @@
 
 namespace {
 
+Rcpp::List cycleSelectionToList(const tf::CycleSelection &s) {
+  return Rcpp::List::create(
+      Rcpp::Named("fundamentals") = s.fundamentals,
+      Rcpp::Named("candidates") = s.candidates,
+      Rcpp::Named("pValues") = s.pValues,
+      Rcpp::Named("tried") = s.tried,
+      Rcpp::Named("triedPValues") = s.triedPValues,
+      Rcpp::Named("accepted") = s.accepted,
+      Rcpp::Named("scores") = s.scores,
+      Rcpp::Named("selected") = s.selected);
+}
+
 Rcpp::List etsResultToList(const tf::ETSResult &r) {
   Rcpp::NumericMatrix comp = Rcpp::wrap(r.comp);
   if (r.comp.n_cols > 0 && r.compNames.size() == r.comp.n_cols) Rcpp::colnames(comp) = Rcpp::wrap(r.compNames);
@@ -44,6 +56,8 @@ Rcpp::List etsResultToList(const tf::ETSResult &r) {
                       Rcpp::Named("kept") = r.armaP + r.armaQ > 0),
                   "armaIdentification");
   }
+  out.push_back(r.cycles, "cycles");
+  if (r.cycleSelection.done) out.push_back(cycleSelectionToList(r.cycleSelection), "cycleSelection");
   return out;
 }
 
@@ -75,7 +89,10 @@ Rcpp::List tsengine_modelETS_cpp(Rcpp::NumericVector y,
                                  int armaQ,
                                  bool armaAuto,
                                  int armaMaxOrder,
-                                 std::string armaCriterion) {
+                                 std::string armaCriterion,
+                                 std::vector<double> cycles,
+                                 std::vector<double> harmonicsOf,
+                                 bool exactCriteria) {
   tf::ModelETSOptions opts;
   if (u.isNotNull()) opts.u = Rcpp::as<arma::mat>(u);
   opts.model = model;
@@ -100,14 +117,25 @@ Rcpp::List tsengine_modelETS_cpp(Rcpp::NumericVector y,
   opts.armaAuto = armaAuto;
   opts.armaMaxOrder = armaMaxOrder;
   opts.armaCriterion = tsengine::parseInfoCriterion(armaCriterion);
+  opts.cycles = cycles;
+  opts.harmonicsOf = harmonicsOf;
+  opts.exactCriteria = exactCriteria;
 
   tf::ETSResult r = tf::modelETS(Rcpp::as<arma::vec>(y), opts);
   return etsResultToList(r);
 }
 
+// The candidate cycles of the automatic cycle selection
+// (tf::harmonicCandidates), for the tests.
+// [[Rcpp::export]]
+std::vector<double> tsengine_harmonicCandidates_cpp(std::vector<double> fundamentals) {
+  return tf::harmonicCandidates(fundamentals);
+}
+
 // The decomposition of a fitted ES model, from its pieces (tf::etsDecompose):
 // y on the model scale, the type code and periods it was fitted with, its
-// natural-scale par, its tfout and its ARMA orders.
+// natural-scale par, its tfout, its ARMA orders and, for a trigonometric
+// type, its cycle periods and the periods of its seasonalities.
 // [[Rcpp::export]]
 Rcpp::NumericMatrix tsengine_etsComponents_cpp(Rcpp::NumericVector y,
                                                std::string code,
@@ -115,11 +143,13 @@ Rcpp::NumericMatrix tsengine_etsComponents_cpp(Rcpp::NumericVector y,
                                                Rcpp::NumericVector par,
                                                Rcpp::NumericMatrix tfout,
                                                int armaP,
-                                               int armaQ) {
+                                               int armaQ,
+                                               std::vector<double> cycles,
+                                               std::vector<double> harmonicsOf) {
   arma::mat comp;
   std::vector<std::string> names;
   tf::etsDecompose(Rcpp::as<arma::vec>(y), code, seasonalPeriods, Rcpp::as<arma::vec>(par),
-                   Rcpp::as<arma::mat>(tfout), comp, names, armaP, armaQ);
+                   Rcpp::as<arma::mat>(tfout), comp, names, armaP, armaQ, cycles, harmonicsOf);
   Rcpp::NumericMatrix out = Rcpp::wrap(comp);
   Rcpp::colnames(out) = Rcpp::wrap(names);
   return out;
@@ -143,8 +173,12 @@ Rcpp::List tsengine_modelETSauto_cpp(Rcpp::NumericVector y,
                                      int armaP,
                                      int armaQ,
                                      bool armaAuto,
-                                     int armaMaxOrder) {
+                                     int armaMaxOrder,
+                                     std::vector<double> cycles,
+                                     std::vector<double> harmonicsOf) {
   tf::AutoETSOptions opts;
+  opts.cycles = cycles;
+  opts.harmonicsOf = harmonicsOf;
   if (u.isNotNull()) opts.u = Rcpp::as<arma::mat>(u);
   opts.inputModels = inputModels;
   opts.seasonalPeriods = seasonalPeriods;
@@ -177,10 +211,13 @@ Rcpp::List tsengine_modelETSauto_cpp(Rcpp::NumericVector y,
         Rcpp::Named("par") = c.par);
   }
 
-  return Rcpp::List::create(
+  Rcpp::List out = Rcpp::List::create(
       Rcpp::Named("bestCode") = res.bestCode,
       Rcpp::Named("fit") = etsResultToList(res.fit),
       Rcpp::Named("tried") = tried,
       Rcpp::Named("boxcoxApplied") = res.boxcoxApplied,
-      Rcpp::Named("boxcoxLambda") = res.boxcoxLambda);
+      Rcpp::Named("boxcoxLambda") = res.boxcoxLambda,
+      Rcpp::Named("cycles") = res.cycles);
+  if (res.cycleSelection.done) out.push_back(cycleSelectionToList(res.cycleSelection), "cycleSelection");
+  return out;
 }

@@ -8,10 +8,18 @@
 # input a static gain). arma = c(p, q) gives every candidate and the final
 # fit ARMA errors of those (fixed) orders; arma_auto identifies them (up to
 # arma_max, -1 for the default rule) on the selected type only, by
-# info_criterion. ets() calls it when no ES type is given; the
-# arguments are documented in ?ets. Returns a "tsengine_ets_auto" list:
-# best_code, fit, tried, boxcox_applied, boxcox_lambda, seasonal_periods
-# (the periods actually used: sorted, those <= 1 dropped). Not exported.
+# info_criterion. harmonics_of: the periods of the seasonalities of
+# trigonometric seasonality, whose NT/AT/DT then replace NA/AA/DA among the
+# candidates (NN/AN/DN still compete; seasonal_periods only sets the
+# Box-Cox period; the candidates are then fitted by EML and compared by the
+# exact likelihood's criteria), with the cycles given in cycles (harmonics
+# of those periods) or, cycles NULL, selected among their harmonics (with
+# the trigonometric type of the best of NN/AN/DN's trend). ets() calls it
+# when no ES type is given; the arguments are documented in ?ets. Returns a
+# "tsengine_ets_auto" list: best_code, fit, tried, boxcox_applied,
+# boxcox_lambda, seasonal_periods (the periods actually used: sorted, those
+# <= 1 dropped), cycles (given or selected), cycle_selection (when
+# selected). Not exported.
 model_ets_auto <- function(y,
                            seasonal_periods = 12,
                            method = c("EML", "CML", "NONE"),
@@ -28,7 +36,11 @@ model_ets_auto <- function(y,
                            components = TRUE,
                            arma = c(0L, 0L),
                            arma_auto = FALSE,
-                           arma_max = -1L) {
+                           arma_max = -1L,
+                           cycles = NULL,
+                           harmonics_of = NULL) {
+  cycles <- if (is.null(cycles)) numeric(0) else as.numeric(cycles)
+  harmonics_of <- if (is.null(harmonics_of)) numeric(0) else as.numeric(harmonics_of)
   method <- match.arg(method)
   bounds <- match.arg(bounds)
   optimizer <- match.arg(optimizer)
@@ -48,7 +60,8 @@ model_ets_auto <- function(y,
     boxcox, as.numeric(boxcox_lambda),
     as.numeric(boxcox_search_lower), as.numeric(boxcox_search_upper),
     as.integer(h), u, as.character(input_models), bounds, isTRUE(components),
-    as.integer(arma[1]), as.integer(arma[2]), isTRUE(arma_auto), as.integer(arma_max))
+    as.integer(arma[1]), as.integer(arma[2]), isTRUE(arma_auto), as.integer(arma_max), cycles,
+    harmonics_of)
 
   res <- snake_names(res)
   res$fit <- new_tsengine_ets(res$fit)
@@ -59,6 +72,8 @@ model_ets_auto <- function(y,
     cand
   })
   res$seasonal_periods <- sort(seasonal_periods[seasonal_periods > 1L])
+  res$cycles <- as.numeric(res$cycles)
+  if (!is.null(res$cycle_selection)) res$cycle_selection <- snake_names(res$cycle_selection)
   class(res) <- "tsengine_ets_auto"
   res
 }

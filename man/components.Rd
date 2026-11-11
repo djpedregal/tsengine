@@ -15,16 +15,25 @@ components(object, ...)
 \item{...}{Not used.}
 }
 \value{
-A matrix with one row per observation and columns \code{level},
-  \code{seasonal} (\code{seasonal1}, \code{seasonal2}, ... with several
-  periods, smallest period first), \code{irregular}, and one column per
-  input and outlier (\code{input1}, ...). With a Box-Cox transform, on the
-  transformed scale. The irregular is \code{NA} at missing observations.
+A matrix with one row per observation (a \code{ts}, \code{zoo} or
+  \code{xts} matrix, or a data frame with the date column first, when
+  \code{y} had dates: its own type and dates) and the columns the model
+  has: \code{level}; \code{slope} (types with a trend: \code{"AN"},
+  \code{"DN"}, \code{"AA"}, \code{"DA"}, \code{"AT"}, \code{"DT"});
+  \code{season1}, \code{season2}, ... (seasonal types, one per seasonal
+  period, smallest period first; for the trigonometric types the sum of
+  that period's harmonics); \code{irregular}; and one column per input and
+  outlier (\code{input1}, ...). The slope is the level's increment, a
+  state rather than a part of the series: the other columns add up to
+  the series. Always on the original scale of \code{y}: with a Box-Cox
+  transform the components are taken back one after the other so that
+  they still add up to \code{y} (see \emph{Decomposition} in
+  \code{\link{ets}}). The irregular is \code{NA} at missing observations.
   With ARMA errors, the irregular is the ARMA error (see \code{\link{ets}}).
 }
 \description{
 The decomposition of a model fitted by \code{\link{ets}} into level,
-seasonal and irregular components, plus the contribution of each input
+slope, seasonal and irregular components, plus the contribution of each input
 and outlier, computed from the fit itself: nothing is identified or
 estimated again. For a fit made with \code{fast = TRUE} (the default),
 which has no \code{comp}, it is exactly what \code{fast = FALSE} would
@@ -36,7 +45,7 @@ computed.
 }
 \examples{
 \donttest{
-fit <- ets(log(AirPassengers), model = "AA12")   # fast: no decomposition
+fit <- ets(log(AirPassengers), model = "AA")     # fast: no decomposition
 comp <- components(fit)
 head(comp)
 fit$comp <- comp                                 # to keep it in the fit

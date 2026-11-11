@@ -8,7 +8,7 @@ test_that("only ets is exported; model_ets/model_ets_auto are internal", {
 
 test_that("ets with a model is model_ets", {
   y <- log(box_jenkins_airpas)
-  f <- ets(y, model = "AA12", boxcox = "none")
+  f <- ets(y, model = "AA", boxcox = "none")
   f0 <- model_ets(y, model = "AA12")
   expect_s3_class(f, "tsengine_ets")
   expect_equal(f$par, f0$par)
@@ -21,14 +21,23 @@ test_that("ets with a model is model_ets", {
   # a seasonal code without digits takes the period of a ts
   f2 <- ets(ts(as.numeric(y), frequency = 12), model = "AA", boxcox = "none")
   expect_equal(f2$par, f$par)
+  # codes are written and reported without the period's digits
+  expect_identical(f$es_type, "AA")
+  expect_identical(f$seasonal_periods, 12L)
+  expect_match(f$table, "Model: AA[12]
+", fixed = TRUE)
+  expect_error(ets(y, model = "AA12"), "without digits")
+  expect_error(ets(y, model = "NN1"), "without digits")
 })
 
 test_that("ets without a model selects the type like model_ets_auto", {
   y <- log(box_jenkins_airpas)
   f <- ets(y, seasonal_periods = 12, boxcox = "none")
   a <- model_ets_auto(y, seasonal_periods = 12)
-  expect_equal(f$auto$best_code, "AA12")
-  expect_equal(f$auto$best_code, a$best_code)
+  expect_equal(f$auto$best_code, "AA")                 # reported without the period
+  expect_equal(a$best_code, "AA12")                    # (the internal code has it)
+  expect_setequal(vapply(f$auto$tried, `[[`, "", "code"), c("NN", "AN", "DN", "NA", "AA", "DA"))
+  expect_equal(f$es_type, "AA")
   expect_equal(f$par, a$fit$par)
   expect_length(f$auto$tried, 6)
   expect_length(f$py, 12)
@@ -38,7 +47,7 @@ test_that("ets without a model selects the type like model_ets_auto", {
 
 test_that("seasonal_periods: frequency(y) for a ts, no seasonality for a plain vector", {
   f <- ets(ts(as.numeric(log(box_jenkins_airpas)), frequency = 12), h = 6, boxcox = "none")
-  expect_equal(f$auto$best_code, "AA12")
+  expect_equal(f$auto$best_code, "AA")
   expect_length(f$py, 6)
   f2 <- ets(as.numeric(log(box_jenkins_airpas)), boxcox = "none")
   expect_length(f2$auto$tried, 3)
@@ -48,7 +57,7 @@ test_that("selected type is refitted with outlier detection", {
   y <- log(as.numeric(box_jenkins_airpas))
   y[100:144] <- y[100:144] + 0.3
   f <- ets(y, seasonal_periods = 12, outlier = 3.5, boxcox = "none")
-  expect_equal(f$auto$best_code, "AA12")
+  expect_equal(f$auto$best_code, "AA")
   expect_true(any(grepl("^LS100 ", strsplit(f$table, "\n")[[1]])))   # a parameter row
 })
 
@@ -58,9 +67,9 @@ test_that("inputs in automatic mode: default gain, NA type with input string", {
   y <- log(as.numeric(box_jenkins_airpas)) + 0.5 * x
 
   f <- ets(y, u = x, seasonal_periods = 12, fast = FALSE, boxcox = "none")
-  expect_equal(f$auto$best_code, "AA12")
+  expect_equal(f$auto$best_code, "AA")
   expect_equal(unname(f$par[4]), 0.5, tolerance = 0.05)   # the input's gain
-  expect_equal(ncol(f$comp), 4L)
+  expect_equal(colnames(f$comp), c("level", "slope", "season1", "irregular", "input1"))
 
   f2 <- ets(y, u = x, model = c(NA, "(w0+w1*B)"), seasonal_periods = 12, h = matrix(0, 6, 1), boxcox = "none")
   expect_length(f2$par, 5)
@@ -70,8 +79,8 @@ test_that("inputs in automatic mode: default gain, NA type with input string", {
 })
 
 test_that("Box-Cox works with a given type and in automatic mode", {
-  f <- ets(as.numeric(box_jenkins_airpas), model = "AA12", boxcox = "fixed", boxcox_lambda = 0)
-  expect_equal(f$par, ets(log(box_jenkins_airpas), model = "AA12", boxcox = "none")$par)
+  f <- ets(as.numeric(box_jenkins_airpas), model = "AA", boxcox = "fixed", boxcox_lambda = 0)
+  expect_equal(f$par, ets(log(box_jenkins_airpas), model = "AA", boxcox = "none")$par)
   expect_equal(f$boxcox_lambda, 0)
 
   f2 <- ets(as.numeric(box_jenkins_airpas), seasonal_periods = 12, boxcox = "auto")
@@ -89,8 +98,8 @@ test_that("ets argument validation", {
 
 test_that("bounds = 'usual': a parameter on a bound is held there and the rest refitted", {
   y <- log(box_jenkins_airpas)
-  f0 <- ets(y, model = "AA12", bounds = "none", boxcox = "none")
-  f <- ets(y, model = "AA12", bounds = "usual", boxcox = "none")
+  f0 <- ets(y, model = "AA", bounds = "none", boxcox = "none")
+  f <- ets(y, model = "AA", bounds = "usual", boxcox = "none")
   # unrestricted, slope is negative; restricted, it is held on its lower bound
   expect_lt(f0$par[2], 0)
   expect_equal(f$at_bound, "slope")
@@ -146,7 +155,7 @@ test_that("boxcox = 'loglevel' picks logs or levels by the Gomez-Maravall test",
   expect_equal(f$auto$best_code, f0$auto$best_code)
   expect_equal(f$par, f0$par, tolerance = 1e-6)
   # a given type, and tf()
-  expect_equal(ets(y, model = "AA12", boxcox = "loglevel")$boxcox_lambda, 0)
+  expect_equal(ets(y, model = "AA", boxcox = "loglevel")$boxcox_lambda, 0)
   expect_equal(tf(y, model = "(1+a1*B)(1+a12*B12)/(1-B)(1-B12)", boxcox = "loglevel",
                   seasonal_periods = 12, h = NULL)$boxcox_lambda, 0)
   expect_error(log_level_test(c(1, -1, 2, 3)), "strictly positive")
@@ -166,7 +175,7 @@ test_that("seasonal_periods with several periods fits one seasonal component per
   expect_true(all(is.finite(f$par)))
   expect_length(f$py, 8)
   expect_true(all(is.finite(f$py)))
-  expect_true(grepl("seasonal2", f$table))
+  expect_true(grepl("season2", f$table))
   expect_null(f$auto)
 
   # same fit as the internal model_ets() with seasonal_periods
@@ -180,9 +189,9 @@ test_that("seasonal_periods with several periods fits one seasonal component per
 
   # one-element vector: unchanged single-period behaviour
   expect_equal(ets(y, model = "AA", seasonal_periods = m1, boxcox = "none")$par,
-               ets(y, model = paste0("AA", m1), boxcox = "none")$par, tolerance = 1e-8)
+               ets(ts(y, frequency = m1), model = "AA", boxcox = "none")$par, tolerance = 1e-8)
 
-  # the periods are used in increasing order (seasonal1 = smallest period),
+  # the periods are used in increasing order (season1 = smallest period),
   # whatever order they are given in, in ets() and in model_ets()
   expect_equal(ets(y, model = "AA", seasonal_periods = c(m2, m1), bounds = "none", h = 8, boxcox = "none",
                    method = "EML")$par,
@@ -332,7 +341,7 @@ test_that("bounds = 'usual' with several periods keeps every fit in the usual re
     if (code == "DA") expect_true(f$par[3] >= 0.8 - 1e-8 && f$par[3] <= 0.98 + 1e-8)
     # parameters on a bound have no standard error; the rest do
     on <- names_on_bound <- f$at_bound
-    pn <- c("level", if (code != "NA") "slope", if (code == "DA") "damp", "seasonal1", "seasonal2")
+    pn <- c("level", if (code != "NA") "slope", if (code == "DA") "damp", "season1", "season2")
     se <- sqrt(diag(f$covpar))[seq_along(pn)]
     expect_true(all(is.nan(se[pn %in% on])), info = code)
     expect_true(all(is.finite(se[!pn %in% on])), info = code)
@@ -341,10 +350,10 @@ test_that("bounds = 'usual' with several periods keeps every fit in the usual re
 
 test_that("fast mode (the default) skips the decomposition only", {
   y <- log(as.numeric(box_jenkins_airpas))
-  f <- ets(y, model = "AA12", boxcox = "none")
+  f <- ets(y, model = "AA", boxcox = "none")
   expect_null(f$comp)
-  g <- ets(y, model = "AA12", boxcox = "none", fast = FALSE)
-  expect_equal(dim(g$comp), c(length(y), 3L))
+  g <- ets(y, model = "AA", boxcox = "none", fast = FALSE)
+  expect_equal(dim(g$comp), c(length(y), 4L))
   expect_equal(f$py, g$py)
   expect_equal(f$par, g$par)
   expect_equal(f$table, g$table)
@@ -372,33 +381,33 @@ test_that("type selection re-scores on the common sample size without re-fitting
 
 test_that("ets: requested Box-Cox on non-positive data errors, the default is skipped", {
   y <- log(as.numeric(box_jenkins_airpas)) - 6
-  expect_error(ets(y, model = "AA12", boxcox = "auto"), "needs positive data")
-  expect_error(ets(y, model = "AA12", boxcox = "loglevel"), "needs positive data")
+  expect_error(ets(y, model = "AA", boxcox = "auto"), "needs positive data")
+  expect_error(ets(y, model = "AA", boxcox = "loglevel"), "needs positive data")
   expect_error(ets(y, seasonal_periods = 12, boxcox = "fixed", boxcox_lambda = 0), "needs positive data")
-  f <- ets(y, model = "AA12")                          # default: HK -> auto, not applicable
+  f <- ets(y, model = "AA")                          # default: HK -> auto, not applicable
   expect_true(is.na(f$boxcox_lambda))
-  expect_equal(f$par, ets(y, model = "AA12", boxcox = "none")$par)
-  expect_true(is.na(with_gm(ets(y, model = "AA12"))$boxcox_lambda))
+  expect_equal(f$par, ets(y, model = "AA", boxcox = "none")$par)
+  expect_true(is.na(with_gm(ets(y, model = "AA"))$boxcox_lambda))
 })
 
 test_that("ets: a given type needs one model per input; orientation of y and u", {
   y <- log(as.numeric(box_jenkins_airpas))
   set.seed(2)
   x <- cbind(rnorm(144), rnorm(144))
-  expect_error(ets(y, u = x, model = "AA12", boxcox = "none"), "(2), got 0", fixed = TRUE)
-  expect_error(ets(y, model = c("AA12", "(w)"), boxcox = "none"), "(0), got 1", fixed = TRUE)
-  expect_equal(ets(matrix(y, 1), model = "AA12", boxcox = "none")$par,
-               ets(y, model = "AA12", boxcox = "none")$par)
-  m <- c("AA12", "(w1)", "(w2)")
+  expect_error(ets(y, u = x, model = "AA", boxcox = "none"), "(2), got 0", fixed = TRUE)
+  expect_error(ets(y, model = c("AA", "(w)"), boxcox = "none"), "(0), got 1", fixed = TRUE)
+  expect_equal(ets(matrix(y, 1), model = "AA", boxcox = "none")$par,
+               ets(y, model = "AA", boxcox = "none")$par)
+  m <- c("AA", "(w1)", "(w2)")
   expect_equal(ets(y, u = t(x), model = m, h = matrix(0, 12, 2), boxcox = "none")$par,
                ets(y, u = x, model = m, h = matrix(0, 12, 2), boxcox = "none")$par)
 })
 
 test_that("ets: the table header shows the Box-Cox lambda when a transform is applied", {
   y <- as.numeric(box_jenkins_airpas)
-  f <- ets(y, model = "AA12", boxcox = "fixed", boxcox_lambda = 0)
+  f <- ets(y, model = "AA", boxcox = "fixed", boxcox_lambda = 0)
   expect_match(f$table, "\nModel: [^\n]*\nBox-Cox lambda: 0.0000\n")
-  expect_false(grepl("Box-Cox", ets(log(y), model = "AA12", boxcox = "none")$table))
+  expect_false(grepl("Box-Cox", ets(log(y), model = "AA", boxcox = "none")$table))
   fa <- ets(y, seasonal_periods = 12)                   # default HK -> Guerrero
   expect_match(fa$table, sprintf("Box-Cox lambda: %.4f\n", fa$boxcox_lambda), fixed = TRUE)
 })
@@ -410,9 +419,9 @@ test_that("components() of a fast fit is the comp of fast = FALSE, without refit
   x <- rnorm(144)
   cases <- list(
     list(y = ap),                                                   # automatic, Guerrero, gaps
-    list(y = box_jenkins_airpas, model = "DA12", outlier = 3.2, boxcox = "loglevel"),
-    list(y = log(as.numeric(box_jenkins_airpas)) + 0.5 * x, u = x, model = c("AA12", "(w0+w1*B)"), boxcox = "none"),
-    list(y = as.numeric(log(box_jenkins_airpas)), model = "AA12", seasonal_periods = 4, boxcox = "none"),
+    list(y = box_jenkins_airpas, model = "DA", outlier = 3.2, boxcox = "loglevel"),
+    list(y = log(as.numeric(box_jenkins_airpas)) + 0.5 * x, u = x, model = c("AA", "(w0+w1*B)"), boxcox = "none"),
+    list(y = as.numeric(log(box_jenkins_airpas)), model = "AA", seasonal_periods = 4, boxcox = "none"),
     list(y = electricity_Spain$demand[1:1344], model = "NA", seasonal_periods = c(24, 168)),
     list(y = Nile, boxcox = "none", outlier = 3.2))
   for (a in cases) {

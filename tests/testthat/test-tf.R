@@ -363,7 +363,7 @@ test_that("the table describes the final model, outliers included as parameters"
 
 test_that("exact ML forecasts are the exact (finite-sample) predictions", {
   # stats::arima's Kalman predictions at the same parameters
-  m <- tf(Nile, outlier = 3.5, model = "(1+a1*B)/(1-B)")
+  m <- tf(Nile, outlier = 3.5, model = "(1+a1*B)/(1-B)", h = 12)
   step <- as.numeric(time(Nile) >= 1899)
   ar <- stats::arima(Nile, order = c(0, 1, 1), xreg = step, fixed = m$par, transform.pars = FALSE)
   expect_equal(as.numeric(m$py), as.numeric(predict(ar, n.ahead = 12, newxreg = rep(1, 12))$pred),
@@ -551,8 +551,8 @@ test_that("a constant input is the constant, dropped when duplicated or differen
 test_that("ets drops a constant input", {
   y <- log(as.numeric(box_jenkins_airpas))
   one <- rep(1, length(y))
-  ref <- ets(y, model = "AA12", boxcox = "none")
-  f <- ets(y, u = one, model = c("AA12", "(c)"), boxcox = "none")
+  ref <- ets(y, model = "AA", boxcox = "none")
+  f <- ets(y, u = one, model = c("AA", "(c)"), boxcox = "none")
   expect_equal(f$par, ref$par)
   expect_match(f$table, "Model: AA[12]\n", fixed = TRUE)
   expect_equal(ets(y, u = one, boxcox = "none")$par, ets(y, boxcox = "none")$par)

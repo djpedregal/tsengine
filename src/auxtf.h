@@ -26,9 +26,14 @@
 
 namespace tf {
 
+// With the exact objective (back < 0) e holds the prediction errors of the
+// differenced series given its past and D their variances for a unit
+// innovation variance (the prediction-error decomposition: S = sum e_t^2 /
+// D_t, log det Gamma = sum log D_t); D is empty for the conditional one.
 struct AuxOut {
   double obj = 0.0;
   vec e;
+  vec D;
 };
 
 // NaN gaps in `y` are filled at the current parameter guess by
@@ -73,5 +78,92 @@ AuxGrad auxTFgradEML(const vec &x, const vec &y, const mat &u, const ModelSpec &
 // started at zero), they don't depend on initial conditions, which matters
 // with an MA root on or near the unit circle. O((M+nfor)^2).
 vec exactArmaForecast(const vec &w, const Poly &num, const Poly &ar, int nfor);
+
+// The exact likelihood of a zero-mean stationary ARMA w ~ num(B)/ar(B) e_t
+// (unit innovation variance) by a square-root factorization instead of
+// Durbin-Levinson on its autocovariances, for covariances too ill-conditioned
+// for the latter (an MA with several roots next to the unit circle at nearby
+// frequencies, e.g. the trigonometric ES types with long cycles: condition
+// numbers 1e15-1e21, where Durbin-Levinson's D_t go negative). Ansley's
+// transformation z_t = w_t (t <= p), z_t = ar(B) w_t (t > p), unit Jacobian,
+// writes z = L xi, xi ~ N(0, I): the rows t > p are num(B) e_t; the first p
+// rows regress w_1..w_p on the overlapping innovations e_{p+1-q}..e_p (psi
+// weights) plus an independent part whose covariance is a tail sum of psi
+// products (no subtraction). L (M x M+q) is banded; its LQ factorization by
+// Givens rotations, L Q = [R 0], gives Gamma_z = R R' with R lower banded,
+// so log det Gamma = 2 sum log|R_ii| and S = |R^{-1} z|^2, at the condition
+// number of L, the square root of Gamma's, and O(M (p+q)^2). With
+// `forecast`, also the smoothed innovations E[e_s | w] = (Q [R^{-1} z; 0])
+// and from them the exact multi-step predictors of w (the same as
+// exactArmaForecast's). obj = M log(S/M) + log det Gamma + M; ok = false
+// (obj NaN) when R is singular.
+struct ArmaSqrtOut {
+  double obj = arma::datum::nan;
+  double S = arma::datum::nan; // w' inv(Gamma) w: S/M is the innovation variance
+  vec x;                       // R^{-1} z, the standardized innovations
+  vec D;                       // R_tt^2, the prediction-error variances (x_t R_tt the prediction errors)
+  vec forecast;                // nfor exact predictors (empty without forecast)
+  bool ok = false;
+};
+ArmaSqrtOut armaExactSqrt(const vec &w, const Poly &num, const Poly &ar, int nfor = 0);
+
+// The same objective by Durbin-Levinson (auxTFfun's ARMA branch), to check
+// it against armaExactSqrt() (ModelTFOptions::squareRootExact).
+double armaExactLevinson(const vec &w, const Poly &num, const Poly &ar);
+
+// Whether two values of the exact objective agree (|a - b| <= 1e-5
+// max(1, |b|)): Durbin-Levinson's a is taken as reliable when it agrees
+// with the square-root factorization's b, or when b failed.
+bool exactObjectivesAgree(double levinson, double squareRoot);
+
+// The exact (diffuse) likelihood of the noise n_1..n_T (undifferenced, no
+// missing values) of the model Delta(B) n_t = Theta(B) e_t in factored form
+// (FactoredNoise in modelspec.h), without multiplying the polynomials out:
+// the expanded Theta of a model whose MA roots sit next to its unit roots
+// at clustered frequencies (the trigonometric ES types with long cycles)
+// loses the near-cancellation that the likelihood is made of, and neither
+// Durbin-Levinson nor the square-root factorization recovers it.
+//  1. Theta's inverse roots rho_k, the eigenvalues of A (a linearization
+//     of Theta, like the companion matrix behind arma::roots, but well
+//     conditioned); roots outside the unit circle are reflected (1/conj),
+//     which leaves the concentrated likelihood unchanged.
+//  2. e = (Delta/Theta) n as a cascade of sections delta_k/theta_k, each
+//     unit-root factor paired with the MA root(s) next to it (gain ~ 1).
+//     Each section's first r outputs are free (beta), so e = v0 + V beta
+//     is the set of shock vectors e_1..e_T consistent with w = Delta n,
+//     and S = min |v0 + V beta|^2 (least squares).
+//  3. log det Gamma = log det(I + X'X) (X the responses to the q presample
+//     shocks) in modal form: log det(Phi^H Phi) - 2 log |det W|, Phi =
+//     [rho_k^s] (s = 0..T-1), W the Vandermonde matrix of the rho_k, its
+//     determinant prod_{k<l} (rho_l - rho_k) analytically: the matrices
+//     themselves are singular to rounding with clustered roots.
+// obj = M log(S/M) + log det Gamma + M (M = T - q), as auxTFfun's exact
+// objective; with `prefix` > 0 the totals are those of the first `prefix`
+// terms only (observations n_1..n_{prefix+q}), for criteria over a window.
+// With nfor > 0, also the exact forecasts of n (E[n_{T+h} | n], the
+// cascade run backwards from the smoothed shocks) and the psi weights of
+// Theta/Delta (from the same sections). ok = false (fall back to the
+// other methods) when deg Theta != deg Delta, the series is too short or
+// two roots coincide to rounding.
+struct FactoredExactOut {
+  bool ok = false;
+  double obj = arma::datum::nan;
+  double S = arma::datum::nan;      // w' inv(Gamma) w
+  double logdet = arma::datum::nan; // log det Gamma
+  arma::uword M = 0;                // number of terms
+  double maxRho = arma::datum::nan; // largest |inverse root| before reflection
+  double logOutside2 = 0.0;         // sum of (log|rho|)^2 over the reflected roots
+  vec forecast;                     // nfor exact forecasts of n
+  vec psi;                          // nfor psi weights of Theta/Delta (psi_0 = 1)
+};
+FactoredExactOut factoredExact(const vec &n, const FactoredNoise &fn, int nfor = 0, arma::uword prefix = 0);
+
+// The largest modulus of Theta's inverse roots (eigenvalues of fn.A): >= 1
+// means not invertible.
+double factoredMaxInverseRoot(const FactoredNoise &fn);
+
+// The noise series n = y - sum_i (w_i/d_i)(B) u_i (undifferenced; y with its
+// gaps already filled), as the exact likelihood sees it.
+vec noiseSeries(const vec &y, const mat &u, const std::vector<std::pair<Poly, Poly>> &polys);
 
 } // namespace tf

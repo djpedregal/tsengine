@@ -146,3 +146,16 @@ Rcpp::List tsengine_emlGradient_cpp(Rcpp::NumericVector y,
                             Rcpp::Named("grad") = g.grad);
 }
 
+
+// The exact -2 log-likelihood (sigma^2 concentrated) of a stationary ARMA
+// w ~ num(B)/ar(B) e by the square-root factorization and by Durbin-Levinson,
+// with both exact predictors, for testing.
+// [[Rcpp::export]]
+Rcpp::List tsengine_armaExact_cpp(Rcpp::NumericVector w, Rcpp::NumericVector num, Rcpp::NumericVector ar, int nfor) {
+  arma::vec wv = Rcpp::as<arma::vec>(w), nv = Rcpp::as<arma::vec>(num), av = Rcpp::as<arma::vec>(ar);
+  tf::ArmaSqrtOut sq = tf::armaExactSqrt(wv, nv, av, nfor);
+  return Rcpp::List::create(Rcpp::Named("obj_sqrt") = sq.obj, Rcpp::Named("S") = sq.S,
+                            Rcpp::Named("obj_levinson") = tf::armaExactLevinson(wv, nv, av),
+                            Rcpp::Named("forecast_sqrt") = sq.forecast,
+                            Rcpp::Named("forecast_levinson") = tf::exactArmaForecast(wv, nv, av, nfor));
+}

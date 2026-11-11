@@ -8,13 +8,13 @@ test_that("model_ets AA12 reproduces the reference fit on log(AirPassengers)", {
   # did not distinguish an MA from its non-invertible mirror, gave
   # [0.3563, -0.0053, 0.5024], a fit flagged non-invertible)
   expect_equal(fit$par, c(0.3633, -0.0006, 0.4987), tolerance = 2e-3)
-  expect_equal(dim(fit$comp), c(length(y), 3))
-  expect_equal(colnames(fit$comp), c("level", "seasonal", "irregular"))
+  expect_equal(dim(fit$comp), c(length(y), 4))
+  expect_equal(colnames(fit$comp), c("level", "slope", "season1", "irregular"))
   expect_length(fit$py, 12)
   expect_length(fit$stdpy, 12)
   expect_true(all(is.finite(fit$py)))
   expect_true(is.finite(fit$AICc))
-  expect_equal(fit$info_n, 130)
+  expect_equal(fit$info_n, 131)   # exact criteria: the differenced sample, 144 - 13
   expect_output(print(fit), "Exponential Smoothing")
 })
 
@@ -60,7 +60,7 @@ ref_decomposition <- function(y, alpha, beta, damp, gammas, periods, trend, ar =
     b <- if (trend) x0[2] else 0
     off <- 1 + trend + c(0, cumsum(periods))[seq_len(K)]
     s <- lapply(seq_len(K), function(i) x0[off[i] + seq_len(periods[i])])
-    e <- numeric(n); tot <- numeric(n)
+    e <- numeric(n); tot <- numeric(n); slo <- numeric(n)
     dh <- numeric(length(ar)); ah <- numeric(length(ma))
     j <- 0
     for (t in seq_len(n)) {
@@ -82,8 +82,9 @@ ref_decomposition <- function(y, alpha, beta, damp, gammas, periods, trend, ar =
       if (length(ar)) dh <- c(dt, dh)[seq_along(ar)]
       if (length(ma)) ah <- c(et, ah)[seq_along(ma)]
       tot[t] <- l + sum(vapply(seq_len(K), function(i) s[[i]][k[i]], 0))
+      slo[t] <- b
     }
-    list(e = e[obs], tot = tot)
+    list(e = e[obs], tot = tot, slope = slo)
   }
   M <- sum(!obs)
   c0 <- run(numeric(np), numeric(M), TRUE)$e
@@ -94,7 +95,9 @@ ref_decomposition <- function(y, alpha, beta, damp, gammas, periods, trend, ar =
   coef <- qr.coef(qr(X), -c(c0, numeric(M)))
   coef[is.na(coef)] <- 0
   r <- run(coef[seq_len(np)], coef[np + seq_len(M)], TRUE)
-  list(total = r$tot, irregular = ifelse(obs, y - r$tot, NA))
+  # (the slope is identified: the seed's free directions move constants and
+  # shared patterns between the level and the seasonals only)
+  list(total = r$tot, slope = r$slope, irregular = ifelse(obs, y - r$tot, NA))
 }
 
 test_that("the decomposition is the least-squares one over the seed and the missing errors", {
@@ -115,8 +118,11 @@ test_that("the decomposition is the least-squares one over the seed and the miss
       damp <- if (substr(cs$code, 1, 1) == "D") cs$par[3] else 1
       gam <- if (length(cs$periods)) cs$par[length(cs$par)] else numeric(0)
       ref <- ref_decomposition(yy, cs$par[1], if (cs$trend) cs$par[2] else 0, damp, gam, cs$periods, cs$trend)
-      tot <- f$comp[, "level"] + f$comp[, "seasonal"]
+      expect_identical(colnames(f$comp), c("level", if (cs$trend) "slope", if (length(cs$periods)) "season1",
+                                           "irregular"), info = cs$code)
+      tot <- f$comp[, "level"] + if (length(cs$periods)) f$comp[, "season1"] else 0
       expect_equal(tot, ref$total, tolerance = 1e-6, info = cs$code)
+      if (cs$trend) expect_equal(unname(f$comp[, "slope"]), ref$slope, tolerance = 1e-6, info = cs$code)
       expect_equal(unname(f$comp[, "irregular"]), ref$irregular, tolerance = 1e-6, info = cs$code)
       expect_equal(which(is.na(f$comp[, "irregular"])), which(is.na(yy)))
     }
@@ -131,7 +137,8 @@ test_that("the decomposition is the least-squares one over the seed and the miss
   par <- c(0.3, 0.02, 0.9, 0.1, 0.15)
   f <- model_ets(z, model = "DA", seasonal_periods = c(4, 10), method = "NONE", par0 = par, bounds = "none")
   ref <- ref_decomposition(z, par[1], par[2], par[3], par[4:5], c(4L, 10L), TRUE)
-  expect_equal(unname(rowSums(f$comp[, 1:3])), ref$total, tolerance = 1e-6)
+  expect_equal(unname(rowSums(f$comp[, c("level", "season1", "season2")])), ref$total, tolerance = 1e-6)
+  expect_equal(unname(f$comp[, "slope"]), ref$slope, tolerance = 1e-6)
   expect_equal(unname(f$comp[, "irregular"]), ref$irregular, tolerance = 1e-6)
 })
 
@@ -155,8 +162,11 @@ test_that("with ARMA errors the decomposition is the least squares on the innova
       gam <- if (length(cs$periods)) cs$es[length(cs$es)] else numeric(0)
       ref <- ref_decomposition(yy, cs$es[1], if (cs$trend) cs$es[2] else 0, damp, gam, cs$periods, cs$trend,
                                ar = cs$ar, ma = cs$ma)
-      tot <- f$comp[, "level"] + f$comp[, "seasonal"]
+      expect_identical(colnames(f$comp), c("level", if (cs$trend) "slope", if (length(cs$periods)) "season1",
+                                           "irregular"), info = cs$code)
+      tot <- f$comp[, "level"] + if (length(cs$periods)) f$comp[, "season1"] else 0
       expect_equal(tot, ref$total, tolerance = 1e-6, info = cs$code)
+      if (cs$trend) expect_equal(unname(f$comp[, "slope"]), ref$slope, tolerance = 1e-6, info = cs$code)
       expect_equal(unname(f$comp[, "irregular"]), ref$irregular, tolerance = 1e-6, info = cs$code)
       expect_equal(which(is.na(f$comp[, "irregular"])), which(is.na(yy)))
     }
@@ -172,7 +182,8 @@ test_that("with ARMA errors the decomposition is the least squares on the innova
   f <- model_ets(z, model = "DA", seasonal_periods = c(4, 10), method = "NONE", par0 = c(par, 0.3, 0.5, -0.2),
                  bounds = "none", arma = c(2, 1))
   ref <- ref_decomposition(z, par[1], par[2], par[3], par[4:5], c(4L, 10L), TRUE, ar = c(0.5, -0.2), ma = 0.3)
-  expect_equal(unname(rowSums(f$comp[, 1:3])), ref$total, tolerance = 1e-6)
+  expect_equal(unname(rowSums(f$comp[, c("level", "season1", "season2")])), ref$total, tolerance = 1e-6)
+  expect_equal(unname(f$comp[, "slope"]), ref$slope, tolerance = 1e-6)
   expect_equal(unname(f$comp[, "irregular"]), ref$irregular, tolerance = 1e-6)
 
   # ARMA(0,0) is the white-noise decomposition, bitwise
@@ -204,16 +215,16 @@ test_that("the decomposition gives one seasonal column per period", {
   # at the true parameters the decomposition tracks the true components
   f <- model_ets(d$y, model = "AA", seasonal_periods = m, method = "NONE",
                  par0 = c(0.3, 0.03, 0.1, 0.1), bounds = "none")
-  expect_identical(colnames(f$comp), c("level", "seasonal1", "seasonal2", "irregular"))
+  expect_identical(colnames(f$comp), c("level", "slope", "season1", "season2", "irregular"))
   expect_true(all(is.finite(f$comp)))
-  expect_equal(rowSums(f$comp), d$y, tolerance = 1e-10)
+  expect_equal(rowSums(f$comp[, -2]), d$y, tolerance = 1e-10)
   late <- -(1:100)
-  expect_lt(max(abs(f$comp[late, "level"] + f$comp[late, "seasonal1"] + f$comp[late, "seasonal2"] -
+  expect_lt(max(abs(f$comp[late, "level"] + f$comp[late, "season1"] + f$comp[late, "season2"] -
                     d$L[late] - rowSums(d$S[late, ]))), 0.3)
   # coprime periods share only the constant, so each seasonal is identified
   # up to it
   for (k in 1:2) {
-    expect_gt(cor(f$comp[late, 1 + k], d$S[late, k]), 0.999)
+    expect_gt(cor(f$comp[late, paste0("season", k)], d$S[late, k]), 0.999)
   }
   expect_true(all(is.finite(f$py)))
 
@@ -228,7 +239,7 @@ test_that("the decomposition gives one seasonal column per period", {
   # inputs go after the irregular
   u <- matrix(rnorm(800), ncol = 1)
   fu <- model_ets(d$y + 2 * u[, 1], u = u, model = c("NA", "(w0)"), seasonal_periods = m)
-  expect_identical(colnames(fu$comp), c("level", "seasonal1", "seasonal2", "irregular", "input1"))
+  expect_identical(colnames(fu$comp), c("level", "season1", "season2", "irregular", "input1"))
 })
 
 test_that("the forecasts are always the reduced form's", {
@@ -337,7 +348,7 @@ test_that("NA with 2 seasonal periods: the generated reduced form matches its st
   # scratch, the K-period state space this ES type implies and checking
   # it gives the identical ARMA transfer function for several period
   # combinations -- Theta(B) = H(B)*S1(B)*S2(B) +
-  # seasonal1*B^m1*R(B)*S2(B) + seasonal2*B^m2*R(B)*S1(B), H(B)=1+
+  # season1*B^m1*R(B)*S2(B) + season2*B^m2*R(B)*S1(B), H(B)=1+
   # (level-1)*B, R(B)=1-B, Si(B)=1-B^mi. This reproduces that check
   # through the public API: extract the model string tf() actually
   # builds (from its printed table) and confirm model_tf's own evaluated
@@ -370,9 +381,9 @@ test_that("NA with 2 seasonal periods: the generated reduced form matches its st
 
 test_that("DA with 2 seasonal periods: the generated reduced form matches its state-space derivation", {
   # Same check as NA's above, for DA: Theta(B) = H(B)*S1(B)*S2(B) +
-  # seasonal1*R(B)*S2(B) + seasonal2*R(B)*S1(B) (no B^mi shift here,
+  # season1*R(B)*S2(B) + season2*R(B)*S1(B) (no B^mi shift here,
   # unlike NA -- verified independently), H(B) =
-  # c*R(B)+level+damp*(slope-level)*B, c=1-level-seasonal1-seasonal2,
+  # c*R(B)+level+damp*(slope-level)*B, c=1-level-season1-season2,
   # R(B)=(1-B)(1-damp*B).
   m1 <- 3; m2 <- 5
   level <- 0.2; slope <- 0.05; damp <- 0.8; s1 <- 0.1; s2 <- 0.05
@@ -413,7 +424,7 @@ test_that("AA with 2 seasonal periods: the generated reduced form matches its st
   # *first* period to absorb it -- verified algebraically this is the
   # same polynomial regardless of which period is picked):
   # Theta(B) = [1+(level-1)*B]*S1(B)*S2(B) + slope*B*U1(B)*S2(B)
-  #            + seasonal1*B^m1*R(B)*S2(B) + seasonal2*B^m2*R(B)*S1(B).
+  #            + season1*B^m1*R(B)*S2(B) + season2*B^m2*R(B)*S1(B).
   m1 <- 3; m2 <- 5
   level <- 0.2; slope <- 0.05; s1 <- 0.1; s2 <- 0.05
   y <- rnorm(40)

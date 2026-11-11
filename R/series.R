@@ -131,18 +131,80 @@ date_forecasts <- function(fit, ys) {
     wrap <- switch(ys$kind,
       zoo = function(v) zoo::zoo(v, when),
       xts = function(v) xts::xts(v, order.by = when),
-      function(v) {
-        df <- data.frame(when, v, check.names = FALSE)
-        names(df) <- c(ys$date_name, if (is.matrix(v)) colnames(v) else ys$value_name)
-        if (ys$kind == "tsibble") df <- tsibble::as_tsibble(df, index = ys$date_name)
-        else if (ys$kind == "tibble") df <- tibble::as_tibble(df)
-        df
-      })
+      function(v) dated_frame(when, v, ys$kind, ys$date_name,
+                              if (is.matrix(v)) colnames(v) else ys$value_name))
   }
   for (nm in intersect(forecast_components, names(fit))) {
     if (!is.null(fit[[nm]])) fit[[nm]] <- wrap(fit[[nm]])
   }
   fit
+}
+
+# A data frame (tibble, tsibble, by `kind`) with the date column `when`,
+# named `date_name`, and the values `v` (a vector or a matrix), named
+# `value_names`.
+dated_frame <- function(when, v, kind, date_name, value_names) {
+  df <- data.frame(when, v, check.names = FALSE)
+  names(df) <- c(date_name, value_names)
+  if (kind == "tsibble") df <- tsibble::as_tsibble(df, index = date_name)
+  else if (kind == "tibble") df <- tibble::as_tibble(df)
+  df
+}
+
+# What a fit keeps of y's dates (attribute "series" of an ets() fit), to
+# date what is computed from the fit later (components()).
+series_dates <- function(ys) ys[c("kind", "tsp", "index", "frequency", "date_name")]
+
+# A matrix with one row per observation of y, in y's own type and with its
+# dates (`series`, from series_dates()): a ts, zoo or xts matrix, or a data
+# frame (tibble, tsibble) with y's date column first. Without dates (or
+# `series` NULL) it stays a matrix.
+date_matrix <- function(m, series) {
+  if (is.null(series) || series$kind == "numeric") return(m)
+  switch(series$kind,
+    ts = stats::ts(m, start = series$tsp[1], frequency = series$tsp[3]),
+    zoo = zoo::zoo(m, series$index),
+    xts = xts::xts(m, order.by = series$index),
+    dated_frame(series$index, m, series$kind, series$date_name, colnames(m)))
+}
+
+# The decomposition of an ets() fit on the original scale of y. `comp` is on
+# the model's scale (its columns but the slope add up to boxcox(y, lambda)).
+# With a Box-Cox transform (lambda not NA) the columns are taken back one
+# after the other, in the order level, inputs (and outliers), seasonal
+# components (or cycles), irregular: the level is the inverse transform of
+# the level, and each further column the change of the inverse transform
+# when it is added to those before it, the irregular being what is left of
+# y. So the columns still add up to y, on its own scale; for the log, a
+# seasonal column is exp(level + inputs) * (exp(season) - 1), the
+# multiplicative seasonal effect in units of y. The slope, a state, is the
+# level's expected change over one step, inv(level + slope) - inv(level).
+comp_original_scale <- function(comp, y, lambda) {
+  if (is.na(lambda) || !is.matrix(comp) || ncol(comp) == 0L) return(comp)
+  inv <- function(w) boxcox_inv(w, lambda)
+  nm <- colnames(comp)
+  out <- comp
+  lev <- comp[, "level"]
+  out[, "level"] <- prev <- inv(lev)
+  if ("slope" %in% nm) out[, "slope"] <- inv(lev + comp[, "slope"]) - prev
+  seas <- grep("^(season|cycle)[0-9]+$", nm, value = TRUE)
+  inputs <- setdiff(nm, c("level", "slope", "irregular", seas))
+  acc <- lev
+  for (k in c(inputs, seas)) {
+    acc <- acc + comp[, k]
+    cur <- inv(acc)
+    out[, k] <- cur - prev
+    prev <- cur
+  }
+  if ("irregular" %in% nm) out[, "irregular"] <- ifelse(is.na(comp[, "irregular"]), NA_real_, y - prev)
+  out
+}
+
+# components()/comp of an ets() fit as returned: on the original scale and
+# dated like y (see comp_original_scale(), date_matrix()).
+present_components <- function(comp, fit) {
+  date_matrix(comp_original_scale(comp, as.numeric(fit$y), fit$boxcox_lambda),
+              attr(fit, "series"))
 }
 
 # Plain numbers out of a forecast in any of the forms date_forecasts() gives:
@@ -236,6 +298,11 @@ finish_fit <- function(fit, ys, lambda, level, biasadj, label, inputs = FALSE, c
   fit$boxcox_lambda <- lambda
   fit$table <- set_model_line(fit$table, label, inputs, constant)
   if (!is.na(lambda)) fit$table <- add_boxcox_line(fit$table, lambda)
+  if (inherits(fit, "tsengine_ets")) {
+    # the decomposition, now or by components() later: original scale, dated
+    attr(fit, "series") <- series_dates(ys)
+    if (!is.null(fit$comp)) fit$comp <- present_components(fit$comp, fit)
+  }
   date_forecasts(scale_forecasts(fit, lambda, level, biasadj), ys)
 }
 
@@ -279,6 +346,16 @@ index_start <- function(index) {
     return(list(kind = "year", value = as.numeric(index[1])))
   }
   NULL
+}
+
+# Default forecast horizon of tf()/ets(): the smallest seasonal period
+# (rounded), or 6 without seasonality. It is h's default expression, so it
+# is evaluated when h is first used, after seasonal_periods has been filled
+# from y's dates.
+default_horizon <- function(seasonal_periods) {
+  p <- suppressWarnings(as.numeric(seasonal_periods))
+  p <- p[is.finite(p) & p > 1]
+  if (length(p) == 0L) 6L else as.integer(round(min(p)))
 }
 
 # Resolves the inputs and the forecast horizon from u and h. u may be any

@@ -8,12 +8,13 @@ ets(
   y,
   u = NULL,
   model = NULL,
-  h = 12,
+  h = NULL,
   method = c("EML", "CML", "NONE"),
   outlier = 0,
   par0 = NULL,
   optimizer = c("trustregion", "armijo", "fletcher"),
   seasonal_periods = NULL,
+  harmonics = NULL,
   boxcox = NULL,
   boxcox_lambda = 1,
   boxcox_search_lower = -1,
@@ -53,12 +54,16 @@ contribution is subtracted first and reported as extra columns of
 (see Details). Otherwise a character vector whose first element is the
 ES type code: first letter \code{"N"} (no trend), \code{"A"}
 (additive/Holt trend) or \code{"D"} (damped trend); second letter
-\code{"N"} (no seasonal component) or \code{"A"} (additive seasonal);
-trailing digits give the seasonal period. E.g. \code{"NN"} (simple
-exponential smoothing), \code{"AN"} (Holt), \code{"DN"}, \code{"NA12"},
-\code{"AA12"}, \code{"DA12"}. A seasonal code without digits takes its
-period from \code{seasonal_periods} (or \code{frequency(y)}), and 12 if
-neither is available. Further elements are the transfer functions of
+\code{"N"} (no seasonal component) or \code{"A"} (additive seasonal):
+\code{"NN"} (simple exponential smoothing), \code{"AN"} (Holt),
+\code{"DN"}, \code{"NA"}, \code{"AA"}, \code{"DA"}. The code has no
+digits: a seasonal type takes its period(s) from
+\code{seasonal_periods} (or the dates of \code{y}), and 12 if neither
+is available (\code{model = "AA12"} is an error). Second letter
+\code{"T"}: trigonometric seasonality, \code{"NT"}, \code{"AT"},
+\code{"DT"}, with the cycles given or selected by \code{harmonics} (see
+the section \emph{Trigonometric seasonality}). A standard type with
+\code{harmonics} given is an error. Further elements are the transfer functions of
 the columns of \code{u}, in the model-string syntax of \code{\link{tf}}
 (e.g. \code{"(w0+w1*B)"}). To select the type automatically while
 fixing the inputs' dynamics, set the first element to \code{NA}, e.g.
@@ -67,28 +72,33 @@ may also be left out (every input then enters as a static gain). A given
 ES type needs exactly one model per column of \code{u} (an error
 otherwise).}
 
-\item{h}{Forecast horizon, a positive number of steps (default
-\code{12}). When \code{u} has rows beyond \code{length(y)}, those rows
+\item{h}{Forecast horizon, a positive number of steps. \code{NULL} (the
+default): the smallest seasonal period (of \code{seasonal_periods}, or
+of \code{y}'s dates when it is not given, rounded; e.g. 12 for monthly
+data, 24 for hourly data; 12 for a seasonal type without either), or 6
+without seasonality. When \code{u} has rows beyond
+\code{length(y)}, those rows
 are the future inputs and the horizon is their number (a smaller
 \code{h} uses only the first \code{h} of them; a larger one is an
 error). When \code{u} has exactly \code{length(y)} rows, the future
 inputs may be given here as a matrix, one row per step and one column
-per input. \code{NULL} is treated as the default: Exponential Smoothing
-always produces forecasts.}
+per input. Exponential Smoothing always produces forecasts.}
 
 \item{method}{\code{"EML"} (exact maximum likelihood), \code{"CML"}
 (conditional) or \code{"NONE"} (no estimation, use \code{par0}; requires
 an explicit \code{model}). When not given, \code{"EML"}, except with
 several seasonal periods (see \code{seasonal_periods}), where it is
 \code{"CML"}; pass \code{method = "EML"} to estimate those by exact
-maximum likelihood.}
+maximum likelihood. The trigonometric types default to \code{"EML"}
+always.}
 
 \item{outlier}{Automatic outlier detection vector, same as in
 \code{\link{tf}} (\code{0}, the default, disables it; \code{TRUE}
 computes the threshold from the sample size).}
 
 \item{par0}{Optional initial values for the parameters (\code{level},
-then \code{slope}/\code{damp}/\code{seasonal} as applicable, then
+then \code{slope}/\code{damp}/\code{season1}, \code{season2}, ... as
+applicable, also for a trigonometric type --, then
 \code{ma1}, ..., \code{ar1}, ... with \code{arma}, then the input
 parameters). ARMA values outside the stationary/invertible region are
 moved just inside it. \code{NULL} (the default) uses a per-type starting
@@ -97,15 +107,35 @@ local optimum. Requires an explicit \code{model}.}
 
 \item{optimizer, level, biasadj}{See \code{\link{tf}}.}
 
-\item{seasonal_periods}{Seasonal period: used by the automatic selection
-(the seasonal types are tried only when it is above 1) and by seasonal
-codes written without digits. \code{NULL} (the default) takes the
-period from \code{y}'s dates when it has them (\code{frequency(y)} for
-a \code{ts}, otherwise inferred from the spacing of the dates, as in
-\code{\link{tf}}), and 1 (no seasonality) for a plain numeric vector.
-Several periods must always be given explicitly. A vector of two or more periods (e.g. \code{c(24, 168)})
-fits one additive seasonal component per period: see the section
-\emph{Several seasonal periods}.}
+\item{seasonal_periods}{The fundamental seasonal periods, for both kinds
+of seasonality. Standard seasonality (\code{harmonics = NULL}): used by
+the automatic selection (the seasonal types are tried only when it is
+above 1) and by the seasonal types; whole numbers
+(others are rounded, with a warning). A vector of two or more periods
+(e.g. \code{c(24, 168)}) fits one additive seasonal component per
+period: see the section \emph{Several seasonal periods}. Trigonometric
+seasonality: real numbers of at least 2 (e.g. \code{c(168, 24)} or
+\code{52.18}), one smoothing parameter each, whose harmonics are the
+cycles (given in \code{harmonics} or selected among them); required for
+these types. \code{NULL} (the default)
+takes the period from \code{y}'s dates when it has them
+(\code{frequency(y)} for a \code{ts}, otherwise inferred from the
+spacing of the dates, as in \code{\link{tf}}), and 1 (no seasonality)
+for a plain numeric vector. Several periods must always be given
+explicitly.}
+
+\item{harmonics}{The kind of seasonality. \code{NULL} (the default):
+standard seasonality (types \code{"NA"}, \code{"AA"}, \code{"DA"}),
+except for a trigonometric type code, which then means \code{"auto"}.
+\code{"auto"}: trigonometric seasonality (types \code{"NT"},
+\code{"AT"}, \code{"DT"}), with the cycles selected among the harmonics
+of \code{seasonal_periods}. A numeric vector of distinct real numbers,
+each at least 2 (e.g. \code{c(168, 84)}): trigonometric seasonality with
+these cycles, each a harmonic of one of \code{seasonal_periods}. With
+automatic selection (\code{model = NULL} or its first element
+\code{NA}) anything but \code{NULL} makes the seasonal candidates the
+trigonometric types (see \emph{Automatic type selection}). See the
+section \emph{Trigonometric seasonality}.}
 
 \item{boxcox}{Box-Cox transform of \code{y} (never of \code{u}), applied
 before anything else: \code{"none"}, \code{"fixed"}
@@ -114,13 +144,16 @@ before anything else: \code{"none"}, \code{"fixed"}
 seasonality) or \code{"loglevel"} (logs or levels, \eqn{\lambda = 0} or
 1, chosen by the Gómez-Maravall test on an airline model with the
 seasonal period, as in \code{\link{tf}}; see \code{\link{log_level_test}};
-the ES type is then selected on that scale). \code{NULL} (the default)
+the ES type is then selected on that scale). With trigonometric
+seasonality the period is \code{seasonal_periods} (or the series' own),
+rounded. \code{NULL} (the default)
 is \code{"auto"}; pass \code{boxcox = "none"} for no transform. Every transform but \code{"none"} and a fixed
 \code{boxcox_lambda} of 1 needs positive data (zeros are allowed only
 for a fixed lambda above 0): requesting one for other data is an error,
 while the default is simply not applied. The forecasts (\code{py}, \code{stdpy}, \code{lower},
-\code{upper}) and \code{y0} are returned on the original scale; the
-model itself (\code{par}, \code{covpar}, \code{e}, \code{comp}, the
+\code{upper}), \code{y0} and the decomposition (\code{comp},
+\code{\link{components}}) are returned on the original scale; the
+model itself (\code{par}, \code{covpar}, \code{e}, \code{tfout}, the
 table, the information criteria) stays on the transformed scale.}
 
 \item{boxcox_lambda}{Lambda for \code{boxcox = "fixed"}.}
@@ -128,15 +161,18 @@ table, the information criteria) stays on the transformed scale.}
 \item{boxcox_search_lower, boxcox_search_upper}{Search interval for
 \code{boxcox = "auto"}. Defaults \code{-1}/\code{2}.}
 
-\item{info_criterion}{Criterion for the automatic selection of the type
-and of the ARMA orders (\code{arma = "auto"}): \code{"AICc"} (the
-default), \code{"AIC"}, \code{"SBC"} or \code{"HQC"}.}
+\item{info_criterion}{Criterion for the automatic selection of the type,
+of the cycles (\code{harmonics = "auto"}) and of the ARMA orders
+(\code{arma = "auto"}): \code{"AICc"} (the default), \code{"AIC"},
+\code{"SBC"} or \code{"HQC"}. The criteria are per observation; those
+of a fit by \code{"EML"} come from the exact likelihood, those of a fit
+by \code{"CML"} from the conditional residuals (see \code{\link{tf}}).}
 
 \item{bounds}{Parameter restrictions. \code{"usual"} (the default): the
 usual region \eqn{0 < level < 1}, \eqn{0 < slope < level},
-\eqn{0 < seasonal < 1 - level}, \eqn{0.8 \le damp \le 0.98} (bounds
+\eqn{0 < season1 < 1 - level}, \eqn{0.8 \le damp \le 0.98} (bounds
 kept \code{1e-4} inside the open intervals). The optimizer works on
-\code{level}, \code{slope/level}, \code{seasonal/(1-level)} and
+\code{level}, \code{slope/level}, \code{season1/(1-level)} and
 \code{damp}, each within a box; a parameter that ends on its bound is
 held fixed there and the others re-estimated, so that the remaining
 estimates, convergence report and standard errors are those of the
@@ -147,7 +183,8 @@ are on the natural scale; parameters on a bound are listed in
 criteria. Applies to the automatic selection too. \code{"none"}: the
 reduced form is estimated unrestricted (the fit can then be
 non-invertible, e.g. a negative \code{slope}). With several seasonal
-periods see the section \emph{Several seasonal periods}.}
+periods see the section \emph{Several seasonal periods}. The seasonal
+parameters of the trigonometric types are free either way.}
 
 \item{arma}{ARMA errors: \code{NULL} (the default) or \code{c(0, 0)} for
 white-noise errors, \code{c(p, q)} for ARMA(p, q) errors, \code{"auto"}
@@ -156,8 +193,10 @@ section \emph{ARMA errors}).}
 
 \item{arma_max}{With \code{arma = "auto"}, the largest p and q tried.
 \code{NULL} (the default): \eqn{\min(\max(2, s - 4), 6)}, \eqn{s} the
-smallest seasonal period, or 5 without seasonality. A value given here
-is used as it is (also above 6).}
+smallest seasonal period, or 5 without seasonality; for a trigonometric
+type \eqn{s} is the shortest cycle (of \code{harmonics} or selected),
+rounded down. A value
+given here is used as it is (also above 6).}
 
 \item{fast}{Fast mode (the default): only the model and its forecasts,
 without the decomposition (\code{comp} is \code{NULL}); \code{FALSE}
@@ -180,15 +219,32 @@ An object of class \code{"tsengine_ets"}, a list with components:
       forecasts on the transformed scale; see \code{\link{tf}}.}
     \item{comp}{\code{NULL} with \code{fast = TRUE} (the default; see
       \code{\link{components}}). Otherwise a matrix with one row per
-      observation and columns \code{level}, \code{seasonal}
-      (\code{seasonal1}, \code{seasonal2}, ... with several periods,
-      smallest period first), \code{irregular} (plus one column per
-      transfer-function input and outlier). The irregular is \code{NA} at
-      missing observations.}
+      observation and the columns the model has: \code{level},
+      \code{slope} (types with a trend), \code{season1}, \code{season2},
+      ... (seasonal types, one per period, smallest period first; for
+      the trigonometric types the sum of that period's harmonics),
+      \code{irregular}, plus one
+      column per transfer-function input and outlier (see
+      \code{\link{components}}). On the original scale of \code{y} and
+      dated like \code{y}, in its own type (see \emph{Decomposition}).
+      The irregular is \code{NA} at missing observations.}
     \item{tfout}{The contribution of each input and outlier, one column
       each, on the scale of the model.}
-    \item{es_type, seasonal_periods}{The ES type code fitted and its
-      seasonal periods (none for a non-seasonal type).}
+    \item{es_type, seasonal_periods, harmonics}{The ES type code fitted
+      (two letters, e.g. \code{"AA"}), its seasonal periods (none for a
+      non-seasonal type; sorted, for a trigonometric one) and the periods of its cycles
+      (none but for a trigonometric type; the selected ones with
+      \code{harmonics = "auto"}).}
+    \item{harmonic_selection}{Only with \code{harmonics = "auto"}: a list
+      with \code{fundamentals} (the seasonal periods), \code{candidates}
+      (every harmonic, by increasing p-value in the first screening,
+      without any cycle), \code{p_values} (those p-values),
+      \code{tried} (the candidates fitted, in order: first the
+      fundamentals, fitted together and always kept), \code{tried_p_values}
+      (the p-value of each when it was tried), \code{accepted}
+      (whether each was kept), \code{scores} (\code{info_criterion} of
+      each fit tried, on its own sample) and \code{selected} (the cycles
+      kept, by decreasing period).}
     \item{arma}{The ARMA orders of the errors, \code{c(p = , q = )}
       (\code{0, 0} for white noise).}
     \item{arma_identification}{Only with \code{arma = "auto"}: a list with
@@ -217,7 +273,8 @@ An object of class \code{"tsengine_ets"}, a list with components:
     \item{outlier}{The 7-element \code{outlier} vector used, with the
       threshold computed when \code{outlier[1]} was \code{TRUE}.}
     \item{auto}{\code{NULL} when \code{model} was given; otherwise the
-      automatic selection: \code{best_code} (the selected type code) and
+      automatic selection: \code{best_code} (the selected type code, e.g.
+      \code{"AA"}) and
       \code{tried}, one list per type (\code{code}, \code{aicc},
       \code{score} -- the value of \code{info_criterion} --, \code{info_n},
       \code{ok}, \code{par}).}
@@ -225,14 +282,15 @@ An object of class \code{"tsengine_ets"}, a list with components:
 }
 \description{
 Exponential Smoothing (simple, Holt and damped-trend, each with or
-without an additive seasonal component), optionally with transfer-function
+without an additive or a trigonometric seasonal component), optionally with transfer-function
 inputs and automatic outlier detection. The model is estimated by
 reusing the \code{\link{tf}} machinery: the ES model is translated into
 its equivalent ARIMA reduced form and fitted as a transfer-function model
-(so the smoothing parameters \code{level}/\code{slope}/\code{seasonal}/
-\code{damp} are the free parameters of that model), whose forecasts are
-the forecasts of the ES model. The series is then decomposed into level,
-seasonal and irregular components (see \emph{Decomposition}).
+(so the smoothing parameters \code{level}/\code{slope}/\code{damp}/
+\code{season1}, \code{season2}, ... are the free parameters of that model),
+whose forecasts are the forecasts of the ES model. The series can then be
+decomposed into level, slope, seasonal and irregular components (see
+\emph{Decomposition}).
 }
 \details{
 When \code{model} is given, that ES type is estimated. When \code{model}
@@ -257,6 +315,21 @@ before the winner is picked. Transfer-function inputs, if any, enter
 every candidate with the same fixed dynamics. Outlier detection is off
 during the selection and applied, if requested, to the selected type
 only. The details are returned in the \code{auto} component.
+
+The kind of seasonality is never selected: it is the user's choice.
+With \code{harmonics} the seasonal candidates are the trigonometric types
+\code{"NT"}, \code{"AT"} and \code{"DT"} instead of \code{"NA"},
+\code{"AA"} and \code{"DA"}, and they compete with \code{"NN"},
+\code{"AN"} and \code{"DN"}, e.g. \code{ets(y, harmonics = "auto")} or
+\code{ets(y, harmonics = c(12, 6, 4, 3, 2.4, 2))}. With
+\code{harmonics = "auto"}, \code{"NN"}, \code{"AN"} and \code{"DN"} are
+fitted first, the cycles are selected (see \emph{Trigonometric
+seasonality}) with the trigonometric type of the best one's trend, and the
+three trigonometric types are then fitted with those cycles. All the
+candidates are then fitted by exact maximum likelihood and compared by the
+criteria of the exact likelihood (see \code{info_criterion}) on a common
+sample size: the conditional likelihood is biased for the trigonometric
+types. The default \code{method} of the final fit is \code{"EML"}.
 }
 
 \section{Several seasonal periods}{
@@ -264,8 +337,8 @@ only. The details are returned in the \code{auto} component.
 When \code{seasonal_periods} has two or more elements, the seasonal types
 \code{"NA"}, \code{"AA"} and \code{"DA"} get one additive seasonal
 component per period, each with its own smoothing parameter
-(\code{seasonal1}, \code{seasonal2}, ..., for the periods in increasing
-order). Give the type code without digits, e.g.
+(\code{season1}, \code{season2}, ..., for the periods in increasing
+order). The type code is the same as with one period, e.g.
 \code{ets(y, model = "AA", seasonal_periods = c(24, 168))}; the periods
 are taken from \code{seasonal_periods}.
 
@@ -277,15 +350,113 @@ compared by conditional likelihood exactly as with one period. The
 winner can still be a non-seasonal type if none of the periods help.
 
 With \code{bounds = "usual"} the seasonal condition is joint:
-\eqn{seasonal_i > 0} and \eqn{seasonal_1 + \dots + seasonal_K <
+\eqn{season_i > 0} and \eqn{season_1 + \dots + season_K <
 1 - level}, since all the seasonal components are updated by the same
 innovation (the other parameters are restricted as with one period). The
 optimizer works on the shares
-\eqn{r_i = seasonal_i / (1 - level - seasonal_1 - \dots - seasonal_{i-1})},
-each in \eqn{(0, 1)}. A share on its lower bound means \eqn{seasonal_i
+\eqn{r_i = season_i / (1 - level - season_1 - \dots - season_{i-1})},
+each in \eqn{(0, 1)}. A share on its lower bound means \eqn{season_i
 = 0}; on its upper bound, that the seasonal parameters up to \eqn{i}
 use all of \eqn{1 - level} (the later ones are then 0). Either way the
 parameter is listed in \code{at_bound}.
+}
+
+\section{Trigonometric seasonality}{
+
+The types \code{"NT"}, \code{"AT"} and \code{"DT"} (no, additive or damped
+trend) replace the seasonal component by a sum of cycles, harmonics of the
+seasonal periods \code{seasonal_periods} (required, given or from the
+dates of \code{y}), either given (\code{harmonics}, one cycle per element,
+e.g. \code{ets(y, model = "AT", harmonics = c(168, 84, 24),
+seasonal_periods = c(168, 24))}) or selected (\code{harmonics = "auto"},
+the default for these types, e.g.
+\code{ets(y, model = "AT", seasonal_periods = c(168, 24))}).
+Each cycle of period \eqn{p} is one harmonic of frequency
+\eqn{\lambda = 2\pi/p}, with two states updated by the same innovation
+\eqn{d_t} as the level:
+\deqn{s_t = \cos(\lambda) s_{t-1} + \sin(\lambda) s^*_{t-1} + g_1 d_t}
+\deqn{s^*_t = -\sin(\lambda) s_{t-1} + \cos(\lambda) s^*_{t-1} + g_2 d_t}
+and \eqn{s_{t-1}} entering the one-step prediction, as in the TBATS
+models of De Livera, Hyndman & Snyder (2011). A cycle of period 2 (the
+highest frequency) has a single state.
+
+Every cycle belongs to one seasonal period \eqn{m}: it is a harmonic
+\eqn{p = m/k} whose period is above the next shorter seasonal period
+(with \code{seasonal_periods = c(168, 24)}, the harmonics of 168 are
+\eqn{168/k}, \eqn{k = 1, \dots, 6}, and those of 24 are \eqn{24/k},
+\eqn{k = 1, \dots, 12}); any other cycle is an error. Each seasonal
+period has a single smoothing parameter, \code{season1},
+\code{season2}, ... for the periods in increasing order (only for the
+periods with a cycle), shared by all its cycles:
+\deqn{g_1 = (2/m)\, season_i \cos(\lambda), \quad g_2 = -(2/m)\, season_i \sin(\lambda)}
+(\eqn{g_1 = -season_i/m} at period 2). This is the phase of the standard
+seasonal component: an innovation moves the seasonal pattern at the same
+season of the following periods. With all the harmonics of \eqn{m}
+(\eqn{m, m/2, \dots, 2}; for monthly data \code{c(12, 6, 4, 3, 2.4, 2)})
+\code{"NT"} is \code{"NA"} with period \eqn{m}: the same model, with
+\code{level} that of \code{"NA"} plus \eqn{season_1/m}. A smooth pattern
+needs only its first few harmonics (\code{c(168, 84)}: the first two of
+a weekly pattern of hourly data), with the same parameters. The periods
+are any real numbers of at least 2 (e.g. \code{52.18} for weekly data
+with a yearly cycle). The information criteria count the cycles'
+initial states as parameters (two per cycle, one at period 2): adding a
+harmonic to a seasonal period adds no smoothing parameter.
+
+With \code{harmonics = "auto"} the candidates are the harmonics of every
+seasonal period described above. The selection starts from the
+fundamental cycle of every seasonal period (the period itself), fitted
+together and always kept, since the seasonal periods are the user's
+choice, and adds cycles one at a time. The candidates are screened on
+the series minus its centred moving average over the longest period
+(which keeps every harmonic of that period), not on a fitted model's
+one-step prediction errors: an adaptive level filters slow cycles, such
+as the weekly one of half-hourly data, out of those errors. At each step
+each candidate left is scored by the test of adding its cosine and sine
+to a regression of the detrended series on the cycles already kept (and
+the inputs), with autoregressive errors (chi-square with 2 degrees of
+freedom, 1 for period 2). The regression uses the observed values only,
+so missing values simply drop out. The strongest candidate, if significant at 5\%,
+is added and kept when it improves \code{info_criterion}, computed from
+the exact likelihood with both models on the larger one's sample (exact
+ML fits, each started from the previous one's estimates). Three failures
+in a row of a seasonal period end the search of its harmonics only (the
+many strong harmonics of a short period don't stop the search before the
+longer period's are tried); the selection stops when no candidate is left
+or none is significant. Screening
+again at every step matters: a strong pattern hides weaker ones until it
+is in the model (with hourly data the daily cycle hides the weekly
+harmonics). The selected cycles are finally fitted, by decreasing
+period, with every other option (\code{method}, outliers, ARMA errors)
+as if given. The outcome is in \code{harmonic_selection}; the table's
+\code{Model:} line shows the cycles selected.
+
+The model is estimated through its ARIMA reduced form, like the other
+types, so Box-Cox transforms, inputs, missing values, outlier detection
+and ARMA errors (fixed or \code{"auto"}) work the same way. Differences
+with the other types: \code{method} defaults to \code{"EML"} whatever
+the number of seasonal periods (the conditional likelihood is biased for
+these models: their reduced forms have moving-average roots close to the
+unit circle; with several long cycles, e.g. \code{c(168, 84, 24, 12)} on
+hourly data, the exact likelihood is computed by a numerically stable
+square-root factorization of the reduced form where the usual recursion
+loses its accuracy); with \code{bounds = "usual"} the level, slope and
+damping parameters are restricted as usual and the seasonal parameters
+are free (the exact likelihood keeps the fit invertible); the automatic
+selection tries them only when \code{harmonics} is given, instead of the
+standard seasonal types (see \emph{Automatic type selection}); and the
+decomposition has, as the standard types, one seasonal column per
+seasonal period (\code{season1}, \code{season2}, ..., named as the
+parameters), the sum of its harmonics, cycle \eqn{j}'s part of \eqn{y_t}
+being \eqn{s_{j,t-1} + g_1 d_t} (see \emph{Decomposition}). The table's \code{Model:} line shows
+the cycles in braces, the whole periods without decimals and the rest
+with one, e.g. \code{AT{168,84,33.6,24}}. The table's \code{season1},
+\code{season2}, ... rows show the gain of their cycles,
+\eqn{(2/m)\, season_i} (\eqn{|g|} for every cycle but period 2's, which
+takes half), with its standard error and gradient on that scale (the
+t-test is the same), while \code{par} keeps \eqn{season_i}:
+\eqn{season_i} is on the scale of the standard seasonal parameter, which
+only applies with all the harmonics of \eqn{m}, and with a few of them it
+can be well above 1 for moderate gains.
 }
 
 \section{ARMA errors}{
@@ -344,8 +515,31 @@ model itself (one error drives every component), which make every state
 an exact function of the initial state and the data. The initial state,
 and the errors at missing observations, are estimated by least squares,
 so the components are the smoothed ones; the cost grows linearly with the
-length of the series, also with many missing values. With several
-periods there is one seasonal column per period.
+length of the series, also with many missing values. The columns are
+those the model has: \code{level}; \code{slope} for the types with a
+trend; \code{season1}, \code{season2}, ... for the seasonal types, one
+per period (\code{season1} only, with one period; for the trigonometric
+types the sum of the harmonics of that period); \code{irregular}; and
+the inputs. The slope is a state, the increment of the level, not a part
+of the series: level, seasonal, irregular and input columns add up to
+\code{y}, without the slope. The
+components are returned on the original scale of \code{y} and with its
+dates, in its own type (a \code{ts}, \code{zoo} or \code{xts} matrix, or
+a data frame with \code{y}'s date column first), like the forecasts.
+
+With a Box-Cox transform the decomposition is additive on the
+transformed scale, and is taken back to the original one column after
+column, in the order level, inputs (and outliers), seasonal components,
+irregular: the level is the inverse transform of the level,
+each further column the change of the inverse transform when that
+component is added to the ones before it, and the irregular what is left
+of \code{y}. So the columns still add up to \code{y}. For the log, for
+instance, the seasonal column is \eqn{e^{l_t}(e^{s_t} - 1)}{exp(l_t)
+(exp(s_t) - 1)} (\eqn{l_t} the level plus the inputs): the effect of a
+multiplicative seasonality, in the units of \code{y}. The slope becomes
+the level's expected change over one step, \eqn{g^{-1}(l_t + b_t) -
+g^{-1}(l_t)}{inv(l_t + b_t) - inv(l_t)}, \eqn{g^{-1}}{inv} the inverse
+transform.
 
 With ARMA errors (\code{arma}) the components move with the ARMA error
 \eqn{d_t} (the one-step error of the ES recursions), and the least squares
@@ -362,6 +556,12 @@ convention is that each seasonal component starts summing to zero over
 its period and without any pattern it shares with a smaller period (that
 part belongs to the smaller period's component); it changes how the
 components split, never their sum.
+
+The trigonometric types have two initial values per cycle (one for a
+cycle of period 2) instead of one per season, and their initial state is
+identified (cycles of different periods have different frequencies), so
+no convention is needed and each seasonal column (the sum of its
+period's harmonics) is meaningful on its own.
 }
 
 \examples{
@@ -369,7 +569,7 @@ components split, never their sum.
 y <- log(AirPassengers)
 
 # A given type: additive trend and seasonal
-fit <- ets(y, model = "AA12")
+fit <- ets(y, model = "AA")
 fit
 
 # Automatic type selection (period taken from frequency(y))
@@ -389,13 +589,25 @@ fit5 <- ets(log(z), seasonal_periods = c(24, 168), h = 24)
 fit5$auto$best_code
 
 # ARMA(1,1) errors, stationary and invertible
-fit6 <- ets(y, model = "AA12", arma = c(1, 1))
+fit6 <- ets(y, model = "AA", arma = c(1, 1))
 fit6
 
 # ARMA orders identified (up to 6), with the type selected too
 fit7 <- ets(y, arma = "auto")
 fit7$arma
 fit7$arma_identification
+
+# Trigonometric seasonality: the six harmonics of the monthly pattern
+fit8 <- ets(y, model = "AT", harmonics = c(12, 6, 4, 3, 2.4, 2))
+fit8
+
+# Only the first two harmonics, with ARMA(1,0) errors
+fit9 <- ets(y, model = "NT", harmonics = c(12, 6), arma = c(1, 0))
+
+# Harmonics of the yearly period selected, the type selected too
+fit10 <- ets(y, harmonics = "auto")
+fit10$harmonics
+fit10$harmonic_selection$tried
 }
 
 }
