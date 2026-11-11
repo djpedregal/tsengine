@@ -120,7 +120,7 @@ test_that("arma = 'auto' identifies the orders by Hannan-Rissanen and checks the
   expect_identical(id$hr_orders, c(p = 1L, q = 0L))
   expect_true(id$kept)
   expect_lt(id$score_arma, id$score_white_noise)
-  expect_match(f$table, "ARMA identification (Hannan-Rissanen, orders up to 6): ARMA(1,0) kept", fixed = TRUE)
+  expect_false(any(grepl("ARMA identification", f$table, fixed = TRUE)))
   expect_match(f$table, "Model: AA[12] + ARMA(1,0)", fixed = TRUE)
   # the kept model is the fixed-order fit
   g <- ets(y, model = "AA", arma = c(1, 0), boxcox = "none")
@@ -140,14 +140,14 @@ test_that("arma = 'auto': largest order from the smallest period, arma_max, whit
   # quarterly: max(2, 4 - 4)
   q <- ts(as.numeric(y)[seq(1, 144, by = 3)], frequency = 4)
   expect_identical(ets(q, model = "AA", arma = "auto", boxcox = "none")$arma_identification$max_order, 2L)
-  # white noise: the plain fit, and the table says so
+  # white noise: the plain fit
   set.seed(3)
   z <- cumsum(rnorm(150))
   w <- ets(z, model = "NN", arma = "auto", boxcox = "none")
   if (identical(w$arma_identification$hr_orders, c(p = 0L, q = 0L))) {
     expect_identical(w$arma, c(p = 0L, q = 0L))
     expect_true(is.nan(w$arma_identification$score_arma))
-    expect_match(w$table, "orders up to 5): white noise", fixed = TRUE)
+    expect_identical(w$arma_identification$max_order, 5L)
     expect_equal(w$par, ets(z, model = "NN", boxcox = "none")$par)
   }
   # the default rule across periods, and an explicit value above the cap

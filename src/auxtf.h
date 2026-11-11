@@ -137,6 +137,22 @@ bool exactObjectivesAgree(double levinson, double squareRoot);
 //     [rho_k^s] (s = 0..T-1), W the Vandermonde matrix of the rho_k, its
 //     determinant prod_{k<l} (rho_l - rho_k) analytically: the matrices
 //     themselves are singular to rounding with clustered roots.
+//  4. A stationary AR part ar(B) (fn.ar: DT's 1 - damp B, ARMA errors):
+//     its factors are further denominator factors of the cascade, merged
+//     into its last section ar/theta_a (theta_a the MA factors paired with
+//     them). That section's input u = (theta_a/ar) e is a small stationary
+//     ARMA(p, p): its first p values are Psi0 e_0..e_{p-1} plus nu, the
+//     presample shocks' part, independent of the sample's, nu ~ N(0, C_a)
+//     (C_a from that ARMA's own psi weights). S gets the p rows L_a^-1 nu
+//     (C_a = L_a L_a') in the same least squares, and log det Gamma the
+//     matching modal Gram matrix G + F^H Kt^-1 F with root-distance
+//     determinants only (see the code). Every quantity is local to that
+//     section: no tail of the whole model's psi weights, no cancellation
+//     (time-reversible to ~1e-14 on 9 clustered hourly cycles with AR
+//     parts). Where it can't be used (p > q, nearly coincident AR roots,
+//     an MA root on an AR root, a section mixing AR and difference
+//     factors) the AR part goes by Ansley's conditional of w_1..w_p given
+//     z = ar Delta n instead, which cancels ~1e4 down to ~1e-8 there.
 // obj = M log(S/M) + log det Gamma + M (M = T - q), as auxTFfun's exact
 // objective; with `prefix` > 0 the totals are those of the first `prefix`
 // terms only (observations n_1..n_{prefix+q}), for criteria over a window.

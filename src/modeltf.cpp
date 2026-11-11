@@ -382,14 +382,9 @@ vec gradFunImpl(vec &x, void *inputs, double /*obj0*/, int &nFuns) {
   const bool sqrtPath = c->back < 0 && (c->spec->squareRootExact || c->spec->factoredNoise);
   arma::uword n = x.n_elem;
   vec g(n, arma::fill::zeros);
-  // The factored likelihood with a stationary AR part (factoredExact()'s
-  // Ansley term) carries rounding noise of up to ~1e-3 where z almost
-  // determines the first values (many clustered cycles): a larger step there
-  double rel = 1e-6;
-  if (c->back < 0 && c->spec->factoredNoise) {
-    FactoredNoise fn;
-    if (c->spec->factoredNoise(x, fn) && fn.ar.n_elem > 1) rel = 1e-4;
-  }
+  // (the factored likelihood with an AR part needed 1e-4 while it took the
+  // AR part by Ansley's conditional; its local prior is smooth at 1e-6)
+  const double rel = 1e-6;
   for (arma::uword i = 0; i < n; ++i) {
     // a fixed parameter's gradient is zeroed by the optimizer anyway
     if (c->constCode && i < c->constCode->n_elem && (*c->constCode)(i) == 1) continue;

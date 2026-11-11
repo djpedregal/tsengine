@@ -215,7 +215,7 @@
 #' outlier detection if requested. With automatic type selection the types
 #' are compared with white-noise errors and the ARMA orders identified for
 #' the selected type. The outcome is in \code{arma} and
-#' \code{arma_identification}, and in a line of the table.
+#' \code{arma_identification}.
 #'
 #' @section Decomposition:
 #' The components (\code{comp}) do not come from the full state space, whose

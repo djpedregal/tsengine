@@ -517,11 +517,6 @@ FactoredExactOut factoredExact(const vec &nIn, const FactoredNoise &fn, int nfor
         rest.push_back(s);
       }
     }
-    if (std::getenv("TSENGINE_DBG_LOCAL")) {
-      int k2 = 0;
-      for (const Section &s : sec) k2 += s.kind == 2;
-      std::fprintf(stderr, "WHY sepAr=%g sepMa=%g mixed=%d deg=%d\n", sepAr, sepMa, k2, (int)arSec.del.n_elem - 1);
-    }
     if (local && arSec.del.n_elem == p + 1) {
       rest.push_back(arSec);
       sec = rest;
@@ -610,7 +605,6 @@ FactoredExactOut factoredExact(const vec &nIn, const FactoredNoise &fn, int nfor
       local = false;
     }
   }
-  if (p > 0 && std::getenv("TSENGINE_DBG_LOCAL")) std::fprintf(stderr, "LOCALDBG p=%d q=%d dd=%d local=%d\n", (int)p, (int)q, (int)dd, (int)local);
   const mat V = Ua.cols(1, Qf);
   mat Qm, R;
   if (!arma::qr_econ(Qm, R, V)) return out;

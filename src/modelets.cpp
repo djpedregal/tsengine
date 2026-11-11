@@ -2539,28 +2539,6 @@ double criterionValue(const ETSResult &res, InformationCriterion crit) {
   return res.AICc;
 }
 
-const char *criterionName(InformationCriterion crit) {
-  switch (crit) {
-    case InformationCriterion::AIC: return "AIC";
-    case InformationCriterion::AICc: return "AICc";
-    case InformationCriterion::SBC: return "SBC";
-    case InformationCriterion::HQC: return "HQC";
-  }
-  return "AICc";
-}
-
-// Inserts `note` ('\n'-terminated lines) just before the separator above
-// the "PARAM" header of a report table (where rewriteParamTable puts its
-// notes); appended at the end when there is no such header.
-std::string insertTableNote(const std::string &table, const std::string &note) {
-  size_t hdr = table.find("\nPARAM");
-  size_t sep = hdr == std::string::npos ? std::string::npos : table.rfind("\n---", hdr - 1);
-  std::string out = table;
-  if (sep == std::string::npos) out += note;
-  else out.insert(sep + 1, note);
-  return out;
-}
-
 // ModelETSOptions::armaMaxOrder's default: min(max(2, s - 4), 6), s the
 // smallest period above 1; 5 without one.
 int defaultArmaMaxOrder(const std::vector<int> &periods) {
@@ -2718,17 +2696,8 @@ ETSResult modelETSArmaAuto(const vec &y, const ModelETSOptions &opts) {
   result.armaHrQ = bestQ;
   result.armaScoreWhite = scoreWhite;
   result.armaScoreArma = scoreArma;
-
-  std::ostringstream note;
-  note << "ARMA identification (Hannan-Rissanen, orders up to " << maxOrder << "): ";
-  if (bestP + bestQ == 0) {
-    note << "white noise\n";
-  } else {
-    note << "ARMA(" << bestP << "," << bestQ << ") " << (keep ? "kept" : "rejected") << ", "
-         << criterionName(opts.armaCriterion) << " " << fmtFixed(scoreArma) << " vs " << fmtFixed(scoreWhite)
-         << " white noise\n";
-  }
-  if (opts.report) result.table = insertTableNote(result.table, note.str());
+  // (no note in the table, on request 2026-11-11: the identification's
+  // details are in the arma* fields above)
   return result;
 }
 

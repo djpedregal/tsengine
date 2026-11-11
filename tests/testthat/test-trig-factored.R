@@ -149,7 +149,9 @@ test_that("factored likelihood with an AR part (DT, ARMA errors) = Durbin-Levins
     list("DT", c(0.6, 1e-4, 0.9, 0.2)),                      # MA root next to the AR root
     list("NT", c(0.6, 0.2), ar = 0.5, ma = 0.3),             # ARMA(1,1)
     list("AT", c(0.6, 0.01, 0.2), ar = -0.4),                # ARMA(1,0): MA padded
-    list("DT", c(0.6, 0.05, 0.9, 0.2), ar = 0.5, ma = 0.3))  # ARMA(1,1) on DT: AR of degree 2
+    list("DT", c(0.6, 0.05, 0.9, 0.2), ar = 0.5, ma = 0.3),  # ARMA(1,1) on DT: AR of degree 2
+    list("NT", c(0.6, 0.2), ar = c(0.5, -0.3), ma = 0.3),    # real AR(2)
+    list("NT", c(0.6, 0.2), ar = c(1.2, -0.5)))              # complex AR pair
   for (cs in cases) {
     type <- cs[[1]]; pr <- cs[[2]]
     ar <- if (is.null(cs$ar)) numeric(0) else cs$ar
@@ -163,6 +165,32 @@ test_that("factored likelihood with an AR part (DT, ARMA errors) = Durbin-Levins
                      bounds = "none")$AICc
       expect_equal(f, dl_crit(r, n), tolerance = 1e-10)
     }
+  }
+})
+
+test_that("clustered hourly cycles with an AR part: the likelihood is time-reversible and smooth", {
+  # the AR part's stationary prior local to the cascade's last section; the
+  # earlier conditional form (w_1..w_p given z) was irreversible by up to
+  # 1e-5 here, its central differences changing sign with the step
+  z <- log(electricity_Spain$demand[1:(24 * 7 * 6)])
+  H <- c(168 / (1:3), 24 / (1:6))
+  crit <- function(series, type, par, arma)
+    model_ets(series, model = type, harmonics_of = c(24, 168), cycles = H, method = "NONE", par0 = par, h = 1,
+              exact_criteria = TRUE, arma = arma, bounds = "none")$AICc
+  cases <- list(list("DT", c(0.6, 0.01, 0.9, 0.3, 8), c(0, 0)),
+                list("DT", c(0.6, 1e-4, 0.95, 0.3, 8), c(0, 0)),   # MA root next to the AR root
+                list("NT", c(0.6, 0.3, 8, 0.3, 0.8), c(1, 1)),
+                list("NT", c(0.6, 0.3, 8, 1.2, -0.4), c(2, 0)))    # complex AR pair
+  for (cs in cases) {
+    par <- cs[[2]]
+    f <- crit(z, cs[[1]], par, cs[[3]])
+    expect_equal(crit(rev(z), cs[[1]], par, cs[[3]]), f, tolerance = 1e-12)
+    k <- length(par)
+    dd <- sapply(c(1e-3, 1e-6), function(h) {
+      pp <- par; pm <- par; pp[k] <- pp[k] + h; pm[k] <- pm[k] - h
+      (crit(z, cs[[1]], pp, cs[[3]]) - crit(z, cs[[1]], pm, cs[[3]])) / (2 * h)
+    })
+    expect_equal(dd[2], dd[1], tolerance = 1e-4)
   }
 })
 

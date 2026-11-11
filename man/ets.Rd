@@ -504,7 +504,7 @@ sample size; the kept model is then estimated by \code{method}, with the
 outlier detection if requested. With automatic type selection the types
 are compared with white-noise errors and the ARMA orders identified for
 the selected type. The outcome is in \code{arma} and
-\code{arma_identification}, and in a line of the table.
+\code{arma_identification}.
 }
 
 \section{Decomposition}{
