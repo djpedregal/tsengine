@@ -433,3 +433,19 @@ test_that("components() of a fast fit is the comp of fast = FALSE, without refit
   }
   expect_error(components(structure(list(), class = "tsengine_ets")), "ets()", fixed = TRUE)
 })
+
+test_that("ets() residuals: the reduced form's exact prediction errors, not padded, dated", {
+  y <- log(AirPassengers)
+  f <- ets(y, model = "AA", boxcox = "none", h = NULL)
+  expect_null(f[["e"]])
+  expect_length(f$residuals, length(y) - 13)       # (1-B)(1-B12)
+  expect_true(all(is.finite(f$residuals)))
+  r <- f$residuals
+  expect_identical(residuals(f), r)
+  expect_s3_class(r, "ts")
+  expect_equal(stats::tsp(r)[2], stats::tsp(y)[2])
+  # those of the reduced form fitted by tf() at the same parameters
+  m <- model_ets(as.numeric(y), model = "AA12", method = "NONE", par0 = f$par, bounds = "none",
+                 components = FALSE, h = 12)
+  expect_equal(as.numeric(f$residuals), m$residuals, tolerance = 1e-8)
+})

@@ -649,7 +649,9 @@ AutoArimaCandidate evaluateCandidateHR(const Candidate &c, const EvalContext &ct
     // to FullML-mode scores and to the post-search common-N re-ranking
     // pass's own (real-likelihood) recomputation.
     double AIC = ldsigma + 2.0 * npar / N;
-    double AICc = AIC + 2.0 * npar * (npar + 1) / (N - npar - 1);
+    // (the correction over N too, as penalizeCriteria(); it was N times too
+    // large until 2026-11-12)
+    double AICc = AIC + 2.0 * npar * (npar + 1) / (N * (N - npar - 1));
     double SBC = ldsigma + npar * std::log(N) / N;
     double HQC = ldsigma + 2.0 * npar * std::log(std::log(N)) / N;
     double score = AICc;

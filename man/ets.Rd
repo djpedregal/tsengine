@@ -23,6 +23,7 @@ ets(
   bounds = c("usual", "none"),
   arma = NULL,
   arma_max = NULL,
+  min_abs_tstat = 1.5,
   level = c(80, 95),
   biasadj = FALSE,
   fast = TRUE
@@ -198,6 +199,13 @@ type \eqn{s} is the shortest cycle (of \code{harmonics} or selected),
 rounded down. A value
 given here is used as it is (also above 6).}
 
+\item{min_abs_tstat}{With \code{arma = "auto"}: the trailing AR and MA
+coefficients of the identified model with \eqn{|t|} below this value are
+dropped and the model refitted (see the section \emph{ARMA errors}); 0
+keeps the identified orders. The outcome is in
+\code{arma_identification} (\code{pruned}, and \code{pruned_from}, the
+orders before).}
+
 \item{fast}{Fast mode (the default): only the model and its forecasts,
 without the decomposition (\code{comp} is \code{NULL}); \code{FALSE}
 also computes \code{comp} (see \emph{Decomposition}). Automatic type
@@ -209,8 +217,11 @@ fitting it again.}
 \value{
 An object of class \code{"tsengine_ets"}, a list with components:
   \describe{
-    \item{e}{Residuals (padded at the front with their mean back to the
-      series length).}
+    \item{residuals}{The residuals of the ARIMA reduced form, as in
+      \code{\link{tf}}: the exact likelihood's standardized one-step
+      prediction errors, one per observation of the differenced series,
+      aligned with the end of \code{y} and dated like it. See
+      \code{\link{residuals}}.}
     \item{py, stdpy}{Forecasts and their standard deviations, those of
       the ARIMA reduced form. On the original scale of \code{y}, and dated
       like \code{y}, exactly as in \code{\link{tf}}.}
@@ -252,8 +263,9 @@ An object of class \code{"tsengine_ets"}, a list with components:
       Hannan-Rissanen choice), \code{score_white_noise} and
       \code{score_arma} (\code{info_criterion} of the white-noise and the
       joint ARMA fit on a common sample size, \code{NaN} when the choice
-      was white noise) and \code{kept} (whether the ARMA errors were
-      kept).}
+      was white noise), \code{kept} (whether the ARMA errors were
+      kept), \code{pruned} (whether \code{min_abs_tstat} reduced an
+      order) and \code{pruned_from} (the orders before that).}
     \item{par, covpar}{Parameters and their covariance matrix.}
     \item{y}{The observed series, as a numeric vector on its original
       scale (missing values kept).}
@@ -501,7 +513,13 @@ with those ARMA errors is fitted jointly (conditional ML, starting from the
 white-noise ES estimates and the Hannan-Rissanen coefficients) and kept
 only if it beats the white-noise fit by \code{info_criterion} on a common
 sample size; the kept model is then estimated by \code{method}, with the
-outlier detection if requested. With automatic type selection the types
+outlier detection if requested. Finally, as in the automatic
+identification of \code{\link{tf}}, the trailing (highest-lag)
+coefficient of the AR polynomial and that of the MA polynomial are
+checked in that fit: each with \eqn{|t|} below \code{min_abs_tstat} is
+dropped (its order reduced by one; both at once) and the model refitted
+once, without checking again (white noise when both orders reach 0). With
+automatic type selection the types
 are compared with white-noise errors and the ARMA orders identified for
 the selected type. The outcome is in \code{arma} and
 \code{arma_identification}.

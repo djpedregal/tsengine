@@ -8,7 +8,8 @@
 # input a static gain). arma = c(p, q) gives every candidate and the final
 # fit ARMA errors of those (fixed) orders; arma_auto identifies them (up to
 # arma_max, -1 for the default rule) on the selected type only, by
-# info_criterion. harmonics_of: the periods of the seasonalities of
+# info_criterion, its trailing AR/MA coefficients pruned below |t| =
+# min_abs_tstat (see model_ets()). harmonics_of: the periods of the seasonalities of
 # trigonometric seasonality, whose NT/AT/DT then replace NA/AA/DA among the
 # candidates (NN/AN/DN still compete; seasonal_periods only sets the
 # Box-Cox period; the candidates are then fitted by EML and compared by the
@@ -38,7 +39,8 @@ model_ets_auto <- function(y,
                            arma_auto = FALSE,
                            arma_max = -1L,
                            cycles = NULL,
-                           harmonics_of = NULL) {
+                           harmonics_of = NULL,
+                           min_abs_tstat = 1.5) {
   cycles <- if (is.null(cycles)) numeric(0) else as.numeric(cycles)
   harmonics_of <- if (is.null(harmonics_of)) numeric(0) else as.numeric(harmonics_of)
   method <- match.arg(method)
@@ -61,7 +63,7 @@ model_ets_auto <- function(y,
     as.numeric(boxcox_search_lower), as.numeric(boxcox_search_upper),
     as.integer(h), u, as.character(input_models), bounds, isTRUE(components),
     as.integer(arma[1]), as.integer(arma[2]), isTRUE(arma_auto), as.integer(arma_max), cycles,
-    harmonics_of)
+    harmonics_of, as.numeric(min_abs_tstat))
 
   res <- snake_names(res)
   res$fit <- new_tsengine_ets(res$fit)

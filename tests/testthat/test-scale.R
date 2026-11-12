@@ -28,7 +28,7 @@ test_that("with the log, forecasts come back on the original scale", {
   expect_equal(unname(f$lower[, "95%"]), exp(mu - qnorm(0.975) * s))
   expect_equal(unname(f$upper[, "95%"]), exp(mu + qnorm(0.975) * s))
   expect_equal(f$y0, pax, tolerance = 1e-10)
-  expect_equal(f$e, ref$e)                                      # the model stays transformed
+  expect_equal(f$residuals, ref$residuals)                      # the model stays transformed
 
   fb <- tf(pax, model = airline, boxcox = "fixed", boxcox_lambda = 0, h = 6, biasadj = TRUE)
   expect_equal(fb$py, exp(mu + s^2 / 2))

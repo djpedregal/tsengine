@@ -151,7 +151,7 @@ dated_frame <- function(when, v, kind, date_name, value_names) {
   df
 }
 
-# What a fit keeps of y's dates (attribute "series" of an ets() fit), to
+# What a fit keeps of y's dates (attribute "series" of a tf()/ets() fit), to
 # date what is computed from the fit later (components()).
 series_dates <- function(ys) ys[c("kind", "tsp", "index", "frequency", "date_name")]
 
@@ -166,6 +166,23 @@ date_matrix <- function(m, series) {
     zoo = zoo::zoo(m, series$index),
     xts = xts::xts(m, order.by = series$index),
     dated_frame(series$index, m, series$kind, series$date_name, colnames(m)))
+}
+
+# A vector aligned with the end of y (one value for each of y's last
+# length(v) observations), in y's own type and with those dates (`series`,
+# from series_dates()): a ts, zoo or xts series, or a data frame (tibble,
+# tsibble) with y's date column and a column `value_name`. Without dates (or
+# `series` NULL) it stays a vector.
+date_tail <- function(v, series, value_name) {
+  if (is.null(series) || series$kind == "numeric" || length(v) == 0L) return(v)
+  n <- length(series$index)
+  if (series$kind != "ts" && length(v) > n) return(v)
+  idx <- if (series$kind == "ts") NULL else series$index[(n - length(v) + 1):n]
+  switch(series$kind,
+    ts = stats::ts(v, end = series$tsp[2], frequency = series$tsp[3]),
+    zoo = zoo::zoo(v, idx),
+    xts = xts::xts(v, order.by = idx),
+    dated_frame(idx, v, series$kind, series$date_name, value_name))
 }
 
 # The decomposition of an ets() fit on the original scale of y. `comp` is on
@@ -298,11 +315,13 @@ finish_fit <- function(fit, ys, lambda, level, biasadj, label, inputs = FALSE, c
   fit$boxcox_lambda <- lambda
   fit$table <- set_model_line(fit$table, label, inputs, constant)
   if (!is.na(lambda)) fit$table <- add_boxcox_line(fit$table, lambda)
-  if (inherits(fit, "tsengine_ets")) {
-    # the decomposition, now or by components() later: original scale, dated
-    attr(fit, "series") <- series_dates(ys)
-    if (!is.null(fit$comp)) fit$comp <- present_components(fit$comp, fit)
-  }
+  # y's dates, for the residuals below and what is computed from the fit
+  # later (components())
+  attr(fit, "series") <- series_dates(ys)
+  # the decomposition, now or by components() later: original scale, dated
+  if (inherits(fit, "tsengine_ets") && !is.null(fit$comp)) fit$comp <- present_components(fit$comp, fit)
+  # the residuals, dated like the end of y (model scale)
+  fit$residuals <- date_tail(as.numeric(fit$residuals), attr(fit, "series"), "residuals")
   date_forecasts(scale_forecasts(fit, lambda, level, biasadj), ys)
 }
 

@@ -161,14 +161,53 @@ test_that("models with no free parameters fit without error (exact ML, condition
     expect_length(fit$par, 0)
     expect_length(fit$py, 6)
     expect_true(is.finite(fit$AICc))
-    expect_true(all(is.finite(fit$e)))
+    expect_true(all(is.finite(fit$residuals)))
   }
   fit_orders <- model_tf(y, model = list(c(0, 1, 0)), h = NULL)
   expect_length(fit_orders$par, 0)
-  # residuals of ARIMA(0,1,0) are the (trailing) first differences
-  # conditional-form residuals drop one presample value, as for any differenced model
-  expect_equal(as.numeric(fit_orders$e), tail(diff(y), length(fit_orders$e)), tolerance = 1e-8)
-  expect_gte(length(fit_orders$e), 148)
+  # the residuals of ARIMA(0,1,0) are the first differences, one per
+  # observation of the differenced series
+  expect_equal(as.numeric(fit_orders$residuals), diff(y), tolerance = 1e-8)
+})
+
+# The conditional residuals of the airline model (1+p1*B)(1+p2*B12) on
+# (1-B)(1-B12)y from its second value on, zero presample: the residuals the
+# conditional fit and the gap filling use internally (not returned); element
+# k is time k + 14.
+airline_conditional_residuals <- function(y, par) {
+  w <- diff(diff(y), lag = 12)[-1]  # the first differenced value is dropped too
+  num <- c(1, par[1], rep(0, 10), par[2], par[1] * par[2])
+  as.numeric(stats::filter(w, -num[-1], method = "recursive"))
+}
+
+test_that("the residuals are the exact likelihood's standardized prediction errors, for every method", {
+  y <- log(as.numeric(box_jenkins_airpas))
+  mod <- "(1+p1*B)(1+p2*B12)/(1-B)(1-B12)"
+  a <- stats::arima(y, order = c(0, 1, 1), seasonal = list(order = c(0, 1, 1), period = 12), method = "ML")
+  for (method in c("EML", "CML", "NONE")) {
+    f <- model_tf(y, model = mod, method = method, par0 = if (method == "NONE") unname(coef(a)), h = NULL)
+    # arima's Kalman innovations of the differenced series at the same parameters
+    ka <- stats::arima(diff(diff(y), lag = 12), order = c(0, 0, 13), include.mean = FALSE, method = "ML",
+                       fixed = c(f$par[1], rep(0, 10), f$par[2], f$par[1] * f$par[2]), transform.pars = FALSE)
+    expect_length(f$residuals, length(y) - 13)
+    expect_equal(f$residuals, as.numeric(residuals(ka)), tolerance = 1e-6, info = method)
+  }
+  # with missing values: NA there, also after outlier detection
+  yg <- y
+  yg[c(50, 51, 90)] <- NA
+  yg[120:144] <- yg[120:144] + 0.3
+  for (method in c("EML", "CML")) {
+    fg <- model_tf(yg, model = mod, method = method, outlier = 4, h = NULL)
+    expect_length(fg$residuals, length(y) - 13)
+    expect_true(all(is.na(fg$residuals[c(50, 51, 90) - 13])), info = method)
+    expect_true(all(is.finite(fg$residuals[-(c(50, 51, 90) - 13)])), info = method)
+  }
+  # dated like y, residuals() the same
+  ft <- tf(log(AirPassengers), model = mod, h = NULL)
+  r <- residuals(ft)
+  expect_s3_class(r, "ts")
+  expect_equal(stats::tsp(r), c(1950 + 1 / 12, 1960 + 11 / 12, 12))
+  expect_identical(r, ft$residuals)
 })
 
 test_that("a near-cancelling AR/MA factor warns; a well-separated one doesn't", {
@@ -242,9 +281,9 @@ test_that("missing values are filled with the model's one-step predictions, also
   yg[miss] <- NA
   f <- model_tf(yg, model = air, h = 12)
   # each filled value is the model's own prediction: zero residual there
-  r <- model_tf(f$y0, model = air, method = "NONE", par0 = f$par, h = NULL)
-  off <- length(y) - length(r$e)
-  expect_lt(max(abs(r$e[miss - off])), 1e-10)
+  e <- airline_conditional_residuals(f$y0, f$par)
+  expect_lt(max(abs(e[miss - 14])), 1e-10)
+  expect_true(all(is.na(f$residuals[miss - 13])))
   # close to exact maximum likelihood with missing values
   ar <- stats::arima(ts(yg, frequency = 12), order = c(0, 1, 1), seasonal = c(0, 1, 1), method = "ML")
   expect_equal(unname(f$par), unname(coef(ar)), tolerance = 0.03)
@@ -385,7 +424,9 @@ test_that("EML fits report the exact likelihood's criteria (stats::arima's log-l
   # a CML fit keeps the conditional residuals' criteria
   fc <- model_tf(y, model = mod, method = "CML", outlier = 0, h = NULL)
   expect_match(fc$table, "Estimation method: conditional", fixed = TRUE)
-  expect_equal(fc$AIC, log(mean(fc$e[is.finite(fc$e)]^2)) + 2 * 2 / fc$info_n, tolerance = 1e-8)
+  ec <- airline_conditional_residuals(y, fc$par)
+  expect_equal(fc$info_n, length(ec))
+  expect_equal(fc$AIC, log(mean(ec^2)) + 2 * 2 / fc$info_n, tolerance = 1e-8)
   # on a common trailing window, without refitting
   fw <- model_tf(y, model = mod, outlier = 0, h = NULL, info_criterion_ref_n = 100)
   expect_equal(fw$info_n, 100)

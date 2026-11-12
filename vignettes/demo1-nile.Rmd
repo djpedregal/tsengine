@@ -84,10 +84,10 @@ Ljung-Box and Monti tests corrected for one estimated parameter, and two
 Gaussianity tests show nothing to worry about.
 
 ```{r by-hand-diag, eval = has_tsx}
-vHand <- vident(mHand$e, ncoef = 10, npar = 1, names = "residuals")
+vHand <- vident(mHand$residuals, ncoef = 10, npar = 1, names = "residuals")
 plot(vHand)
 vHand
-gausstest(mHand$e)
+gausstest(mHand$residuals)
 ```
 
 ## 2. Automatic Exponential Smoothing

@@ -2499,11 +2499,7 @@ ETSResult modelETS(const vec &y, const ModelETSOptions &opts) {
   result.HQC = tfRes.HQC;
   result.obj = tfRes.obj;
   result.infoN = tfRes.infoN;
-  if (!tfRes.innovations.is_empty()) {
-    result.innovations = vec(N, arma::fill::value(arma::datum::nan));
-    const arma::uword k = std::min(N, tfRes.innovations.n_elem);
-    result.innovations.tail(k) = tfRes.innovations.tail(k);
-  }
+  result.innovations = tfRes.innovations;
   result.convergenceFlag = tfRes.convergenceFlag;
   result.convergence = tfRes.convergence;
   result.atBound = atBound;
@@ -2621,7 +2617,8 @@ ETSResult modelETSArmaAuto(const vec &y, const ModelETSOptions &opts) {
       double ld = std::log(s2), score = 0;
       switch (opts.armaCriterion) {
         case InformationCriterion::AIC: score = ld + 2.0 * k / N; break;
-        case InformationCriterion::AICc: score = ld + 2.0 * k / N + 2.0 * k * (k + 1) / (N - k - 1); break;
+        // (per observation, as penalizeCriteria(): the correction over N)
+        case InformationCriterion::AICc: score = ld + 2.0 * k / N + 2.0 * k * (k + 1) / (N * (N - k - 1)); break;
         case InformationCriterion::SBC: score = ld + k * std::log(N) / N; break;
         case InformationCriterion::HQC: score = ld + 2.0 * k * std::log(std::log(N)) / N; break;
       }
@@ -2681,15 +2678,51 @@ ETSResult modelETSArmaAuto(const vec &y, const ModelETSOptions &opts) {
   }
 
   ETSResult result;
+  bool pruned = false;
   if (keep) {
     ModelETSOptions fo = base;
     fo.armaP = bestP;
     fo.armaQ = bestQ;
     fo.par0 = jointPar;
     result = modelETS(y, fo);
+    // The trailing coefficients' significance (ModelETSOptions::
+    // minAbsTStat): par = ES (n0), ma1..maq, ar1..arp, inputs; covpar on
+    // the natural scale, NaN for a coefficient on its bound.
+    if (opts.minAbsTStat > 0) {
+      auto absT = [&](arma::uword i) {
+        if (i >= result.par.n_elem || i >= result.covpar.n_rows || i >= result.covpar.n_cols) return arma::datum::inf;
+        const double v = result.covpar(i, i);
+        if (!std::isfinite(v) || v <= 0) return arma::datum::inf;
+        return std::fabs(result.par(i)) / std::sqrt(v);
+      };
+      int p = bestP, q = bestQ;
+      if (bestQ > 0 && absT(n0 + bestQ - 1) < opts.minAbsTStat) --q;
+      if (bestP > 0 && absT(n0 + bestQ + bestP - 1) < opts.minAbsTStat) --p;
+      if (p != bestP || q != bestQ) {
+        pruned = true;
+        if (p + q == 0) {
+          result = modelETS(y, base);
+        } else {
+          // seeded from the joint fit (no outlier terms) without the dropped coefficients
+          const arma::uword nAll = jointPar.n_elem;
+          vec seed = jointPar.head(n0);
+          if (q > 0) seed = arma::join_cols(seed, jointPar.subvec(n0, n0 + q - 1));
+          if (p > 0) seed = arma::join_cols(seed, jointPar.subvec(n0 + bestQ, n0 + bestQ + p - 1));
+          if (nAll > n0 + bestQ + bestP) seed = arma::join_cols(seed, jointPar.tail(nAll - n0 - bestQ - bestP));
+          ModelETSOptions po = base;
+          po.armaP = p;
+          po.armaQ = q;
+          po.par0 = seed;
+          result = modelETS(y, po);
+        }
+      }
+    }
   } else {
     result = modelETS(y, base);
   }
+  result.armaPruned = pruned;
+  result.armaPrunedFromP = keep ? bestP : 0;
+  result.armaPrunedFromQ = keep ? bestQ : 0;
   result.armaIdentified = true;
   result.armaMaxOrder = maxOrder;
   result.armaHrP = bestP;
@@ -3609,6 +3642,7 @@ AutoETSResult modelETSauto(const vec &y, const AutoETSOptions &opts) {
   finalOpts.armaP = opts.armaP;
   finalOpts.armaQ = opts.armaQ;
   finalOpts.armaAuto = opts.armaAuto;
+  finalOpts.minAbsTStat = opts.minAbsTStat;
   finalOpts.armaCriterion = opts.infoCriterion;
   // the default largest order from the series' periods, also when the
   // selected type is not seasonal

@@ -793,33 +793,80 @@ TFResult modelTF0(const TFCallArgs &argsIn) {
       }
     }
   }
-  if ((method == "exact" || args.exactCriteria) && !factoredCrit) {
+  const bool exactCrit = method == "exact" || args.exactCriteria;
+  // The exact likelihood's prediction errors and their variances, for the
+  // criteria (exact method or exactCriteria, unless the factored form gave
+  // them) and for TFResult::innovations, which every reported fit (args.out)
+  // gets, whatever its method: then one exact evaluation at par more for a
+  // conditional or unestimated fit.
+  vec exE, exD;
+  double exS = arma::datum::nan, exLd = arma::datum::nan;
+  if ((exactCrit && !factoredCrit) || args.out) {
     const Poly &diffOp = spec.diffOperator;
     auto polysAt = evaluatePolys(spec, par);
     int ini = polysAt[0].first.n_elem == 1 ? (int)polysAt[0].second.n_elem - (int)diffOp.n_elem
                                            : (int)ly - (int)diffOp.n_elem + 1;
     // Durbin-Levinson unless it disagrees with the square-root factorization
     // (as for the estimation, ModelTFOptions::squareRootExact)
-    spec.squareRootExact = false;
-    AuxOut ex = auxTFfun(par, y, u, spec, -1, nans, ini, diffOp, emptyIcond);
-    if (args.squareRootExact) {
-      spec.squareRootExact = true;
-      AuxOut sq = auxTFfun(par, y, u, spec, -1, nans, ini, diffOp, emptyIcond);
-      if (!sq.D.is_empty() && !exactObjectivesAgree(ex.obj, sq.obj)) ex = sq;
+    AuxOut ex;
+    try {
+      spec.squareRootExact = false;
+      ex = auxTFfun(par, y, u, spec, -1, nans, ini, diffOp, emptyIcond);
+      if (args.squareRootExact) {
+        spec.squareRootExact = true;
+        AuxOut sq = auxTFfun(par, y, u, spec, -1, nans, ini, diffOp, emptyIcond);
+        if (!sq.D.is_empty() && !exactObjectivesAgree(ex.obj, sq.obj)) ex = sq;
+      }
+    } catch (...) {
+      spec.squareRootExact = args.squareRootExact;
+      if (exactCrit && !factoredCrit) throw; // as before: the criteria need it
+      ex = AuxOut(); // only the innovations: NaN below
     }
     spec.squareRootExact = args.squareRootExact;
     if (!ex.D.is_empty() && ex.D.n_elem == ex.e.n_elem) {
-      critE = ex.e;
-      critD = ex.D;
+      exE = ex.e;
+      exD = ex.D;
+      // the whole series' totals (gap terms included), for the check below
+      const arma::uvec pos = arma::find(exD > 0);
+      exS = arma::accu(arma::square(exE.elem(pos)) / exD.elem(pos));
+      exLd = arma::accu(arma::log(exD.elem(pos)));
       const arma::uword off = diffOp.n_elem - 1;
       for (auto &gap : nans)
         for (arma::uword i : gap)
-          if (i >= off && i - off < critE.n_elem) critE(i - off) = arma::datum::nan;
-      critE.elem(arma::find(critD <= 0)).fill(arma::datum::nan);
+          if (i >= off && i - off < exE.n_elem) exE(i - off) = arma::datum::nan;
+      exE.elem(arma::find(exD <= 0)).fill(arma::datum::nan);
     }
   }
+  if (exactCrit && !factoredCrit && !exD.is_empty()) {
+    critE = exE;
+    critD = exD;
+  }
+  // TFResult::innovations: e_t / sqrt(D_t). With the factored form (which
+  // takes precedence over both for the likelihood) only where Durbin-
+  // Levinson or the square root reproduce its likelihood (S and log det
+  // within 1e-5): with clustered cycles they don't, and the innovations are
+  // then NaN rather than wrong.
   vec innovations;
-  if (!critD.is_empty()) innovations = critE / arma::sqrt(critD);
+  if (!exD.is_empty()) {
+    bool trusted = true;
+    if (spec.factoredNoise) {
+      trusted = false;
+      FactoredNoise fn;
+      if (spec.factoredNoise(par, fn)) {
+        FactoredExactOut full = factoredExact(noiseSeries(y0, u, evaluatePolys(spec, par)), fn);
+        if (full.ok && full.M == exD.n_elem) {
+          const double M = (double)full.M;
+          const double oFac = M * std::log(full.S / M) + full.logdet;
+          const double oEx = M * std::log(exS / M) + exLd;
+          trusted = exactObjectivesAgree(oEx, oFac);
+        }
+      }
+    }
+    innovations = exE / arma::sqrt(exD);
+    if (!trusted) innovations.fill(arma::datum::nan);
+  } else if (args.out && ly + 1 > spec.diffOperator.n_elem) {
+    innovations = vec(ly + 1 - spec.diffOperator.n_elem, arma::fill::value(arma::datum::nan));
+  }
   arma::uvec finiteE = arma::find_finite(critE);
   // Optionally trim to a caller-supplied common sample size so that
   // AIC/AICc/SBC/HQC are comparable across separately-fitted models with
@@ -1258,7 +1305,17 @@ TFResult modelTF0(const TFCallArgs &argsIn) {
   result.innovations = innovations;
   result.table = tbl.str();
   if (reEstimated) {
+    // The final refit's, NaN at this series' missing observations (a
+    // conditional refit runs on the gap-filled series)
     result.innovations = recFinal.innovations;
+    {
+      const arma::uword off = spec.diffOperator.n_elem - 1;
+      const arma::uword M = result.innovations.n_elem;
+      if (M + off == ly)
+        for (auto &gap : nans)
+          for (arma::uword i : gap)
+            if (i >= off && i - off < M) result.innovations(i - off) = arma::datum::nan;
+    }
     // The final model is the one with the outlier terms: its table (outliers
     // as parameters) and criteria. It was fitted to the gap-filled series, so
     // the missing-values count is put back into its header.

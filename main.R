@@ -33,9 +33,18 @@ plot(mff); lines(m$py, col="red")
 
 stop()
 
+orig = 120
+h = 24
+m = tsengine::ets(head(AirPassengers, orig), boxcox="loglevel", h = h); print(m)
+mf = forecast::ets(head(log(AirPassengers), orig)); print(mf); mff = forecast(mf, h=h)
+plot(tail(log(AirPassengers), 144 - orig))
+lines(m$py_transformed, col="red")
+lines(mff$mean, col="blue")
 
+plot(mff); lines(tail(log(AirPassengers, orig)), col="black"); lines(m$py_transformed, col="red")
+mc = tsengine::components(m)
 
-m = tsengine::ets(AirPassengers); print(m)
+librm = tsengine::ets(AirPassengers); print(m)
 m = tsengine::ets(AirPassengers, harmonics="auto"); print(m)
 taylor = log(taylor)
 # mf = tbats(taylor); print(mf); mfc = tbats.components(mf)

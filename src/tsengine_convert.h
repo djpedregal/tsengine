@@ -34,7 +34,7 @@ inline Rcpp::List tfResultToList(const tf::TFResult &m) {
   }
 
   Rcpp::List out = Rcpp::List::create(
-      Rcpp::Named("e") = m.e,
+      Rcpp::Named("residuals") = m.innovations,
       Rcpp::Named("py") = m.py,
       Rcpp::Named("stdpy") = m.stdpy,
       Rcpp::Named("polysnum") = polysnum,

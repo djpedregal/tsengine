@@ -182,3 +182,19 @@ test_that("arma = 'auto' with automatic type selection and two seasonal periods"
   expect_lt(e$arma_identification$score_arma, e$arma_identification$score_white_noise)
   expect_length(e$py, 24)
 })
+
+test_that("arma = \"auto\" drops a trailing coefficient with |t| below min_abs_tstat", {
+  y <- window(AirPassengers, end = c(1959, 12))
+  f0 <- ets(y, model = "AA", boxcox = "loglevel", arma = "auto", min_abs_tstat = 0, h = NULL)
+  f <- ets(y, model = "AA", boxcox = "loglevel", arma = "auto", h = NULL)
+  # without pruning the identified AR(3)'s last coefficient is not significant
+  expect_equal(unname(f0$arma), c(3L, 0L))
+  expect_false(f0$arma_identification$pruned)
+  i3 <- 3 + 3
+  expect_lt(abs(f0$par[i3] / sqrt(f0$covpar[i3, i3])), 1.5)
+  # pruned to AR(2), whose last coefficient is
+  expect_equal(unname(f$arma), c(2L, 0L))
+  expect_true(f$arma_identification$pruned)
+  expect_equal(unname(f$arma_identification$pruned_from), c(3L, 0L))
+  expect_gte(abs(f$par[5] / sqrt(f$covpar[5, 5])), 1.5)
+})

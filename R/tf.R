@@ -326,7 +326,19 @@
 #'
 #' @return An object of class \code{"tsengine_fit"}, a list with components:
 #'   \describe{
-#'     \item{e}{Residuals (innovations).}
+#'     \item{residuals}{The residuals: the standardized one-step prediction
+#'       errors of the exact likelihood at the estimates, whatever the
+#'       \code{method}, on the model's scale (Box-Cox transformed, if any).
+#'       Each is \eqn{e_t / \sqrt{D_t}}, the prediction error of the
+#'       differenced series given its past divided by the square root of its
+#'       variance relative to the innovation variance (\eqn{D_t \to 1}), so
+#'       they are homoscedastic and in the units of the (transformed) series.
+#'       One per observation of the differenced series, aligned with the end
+#'       of \code{y} (the first observations lost to differencing have none),
+#'       \code{NA} at missing observations, and dated like \code{y}: in its
+#'       own type with the dates of its last observations, as the forecasts
+#'       (a data frame with the date column and a column \code{residuals}
+#'       for a data frame \code{y}). See \code{\link{residuals}}.}
 #'     \item{py, stdpy}{Forecasts of \code{y} and their standard deviations,
 #'       on the original scale of \code{y}. With a Box-Cox transform
 #'       \code{py} is the median (or the mean, see \code{biasadj}) and

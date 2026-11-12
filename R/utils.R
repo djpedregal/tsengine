@@ -14,7 +14,8 @@ glue_names <- c(infoN = "info_n", convergenceFlag = "convergence_flag",
                 armaIdentification = "arma_identification", maxOrder = "max_order",
                 hrOrders = "hr_orders", scoreWhiteNoise = "score_white_noise",
                 scoreArma = "score_arma", cycleSelection = "cycle_selection",
-                pValues = "p_values", triedPValues = "tried_p_values")
+                pValues = "p_values", triedPValues = "tried_p_values",
+                prunedFrom = "pruned_from")
 snake_names <- function(x) {
   hit <- names(x) %in% names(glue_names)
   names(x)[hit] <- glue_names[names(x)[hit]]
@@ -27,7 +28,7 @@ snake_names <- function(x) {
 # of tsengine_modelTFauto_cpp()'s result.
 new_tsengine_fit <- function(res) {
   res <- snake_names(res)
-  for (nm in c("e", "py", "stdpy", "par", "grad", "y0")) res[[nm]] <- as.vector(res[[nm]])
+  for (nm in c("residuals", "py", "stdpy", "par", "grad", "y0")) res[[nm]] <- as.vector(res[[nm]])
   class(res) <- "tsengine_fit"
   res
 }
@@ -333,7 +334,7 @@ new_tsengine_ets <- function(res) {
   if (!is.null(res$arma_identification)) res$arma_identification <- snake_names(res$arma_identification)
   if (!is.null(res$cycle_selection)) res$cycle_selection <- snake_names(res$cycle_selection)
   res$cycles <- as.numeric(res$cycles)
-  for (nm in c("e", "py", "stdpy", "par", "y0")) res[[nm]] <- as.vector(res[[nm]])
+  for (nm in c("residuals", "py", "stdpy", "par", "y0")) res[[nm]] <- as.vector(res[[nm]])
   # comp's column names come from C++ (level, slope, season1..K -- for a
   # trigonometric type the sums of each period's harmonics --, irregular,
   # inputs, as the model has them); no comp at all

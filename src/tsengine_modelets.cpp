@@ -27,7 +27,7 @@ Rcpp::List etsResultToList(const tf::ETSResult &r) {
   Rcpp::NumericMatrix comp = Rcpp::wrap(r.comp);
   if (r.comp.n_cols > 0 && r.compNames.size() == r.comp.n_cols) Rcpp::colnames(comp) = Rcpp::wrap(r.compNames);
   Rcpp::List out = Rcpp::List::create(
-      Rcpp::Named("e") = r.e,
+      Rcpp::Named("residuals") = r.innovations,
       Rcpp::Named("py") = r.py,
       Rcpp::Named("stdpy") = r.stdpy,
       Rcpp::Named("comp") = comp,
@@ -53,7 +53,10 @@ Rcpp::List etsResultToList(const tf::ETSResult &r) {
                                                                            Rcpp::Named("q") = r.armaHrQ),
                       Rcpp::Named("scoreWhiteNoise") = r.armaScoreWhite,
                       Rcpp::Named("scoreArma") = r.armaScoreArma,
-                      Rcpp::Named("kept") = r.armaP + r.armaQ > 0),
+                      Rcpp::Named("kept") = r.armaP + r.armaQ > 0,
+                      Rcpp::Named("pruned") = r.armaPruned,
+                      Rcpp::Named("prunedFrom") = Rcpp::IntegerVector::create(Rcpp::Named("p") = r.armaPrunedFromP,
+                                                                             Rcpp::Named("q") = r.armaPrunedFromQ)),
                   "armaIdentification");
   }
   out.push_back(r.cycles, "cycles");
@@ -92,7 +95,8 @@ Rcpp::List tsengine_modelETS_cpp(Rcpp::NumericVector y,
                                  std::string armaCriterion,
                                  std::vector<double> cycles,
                                  std::vector<double> harmonicsOf,
-                                 bool exactCriteria) {
+                                 bool exactCriteria,
+                                 double minAbsTStat) {
   tf::ModelETSOptions opts;
   if (u.isNotNull()) opts.u = Rcpp::as<arma::mat>(u);
   opts.model = model;
@@ -120,6 +124,7 @@ Rcpp::List tsengine_modelETS_cpp(Rcpp::NumericVector y,
   opts.cycles = cycles;
   opts.harmonicsOf = harmonicsOf;
   opts.exactCriteria = exactCriteria;
+  opts.minAbsTStat = minAbsTStat;
 
   tf::ETSResult r = tf::modelETS(Rcpp::as<arma::vec>(y), opts);
   return etsResultToList(r);
@@ -175,7 +180,8 @@ Rcpp::List tsengine_modelETSauto_cpp(Rcpp::NumericVector y,
                                      bool armaAuto,
                                      int armaMaxOrder,
                                      std::vector<double> cycles,
-                                     std::vector<double> harmonicsOf) {
+                                     std::vector<double> harmonicsOf,
+                                     double minAbsTStat) {
   tf::AutoETSOptions opts;
   opts.cycles = cycles;
   opts.harmonicsOf = harmonicsOf;
@@ -196,6 +202,7 @@ Rcpp::List tsengine_modelETSauto_cpp(Rcpp::NumericVector y,
   opts.armaQ = armaQ;
   opts.armaAuto = armaAuto;
   opts.armaMaxOrder = armaMaxOrder;
+  opts.minAbsTStat = minAbsTStat;
 
   tf::AutoETSResult res = tf::modelETSauto(Rcpp::as<arma::vec>(y), opts);
 

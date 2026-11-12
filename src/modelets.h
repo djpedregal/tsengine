@@ -191,8 +191,16 @@ struct ModelETSOptions {
   // beats the white-noise fit on armaCriterion over a common sample size
   // (both re-evaluated at their estimates, as modelETSauto's candidates).
   // The kept model is then fitted by `method` (with outliers etc., seeded
-  // from that joint fit). The outcome is in ETSResult::arma*.
+  // from that joint fit). Then, as AutoArimaOptions::minAbsTStat: if the
+  // trailing coefficient of the AR or of the MA polynomial of that fit has
+  // |t| below minAbsTStat, that order is reduced by one (both checked on
+  // the same fit, applied together) and the model refitted once, seeded
+  // from the joint fit without the dropped coefficients (no cascading; to
+  // white noise when both orders reach 0; a coefficient on its bound, or a
+  // fit without covpar, is never pruned). The outcome is in
+  // ETSResult::arma*.
   bool armaAuto = false;
+  double minAbsTStat = 1.5; // armaAuto's pruning threshold; 0 disables it
   // Largest p and q tried by armaAuto. < 0 (default):
   // min(max(2, s - 4), 6), s the smallest seasonal period (seasonalPeriods,
   // else the type code's period for a seasonal type), 5 without seasonality.
@@ -239,7 +247,7 @@ struct ETSResult {
   // parsing `table`; modelETSauto() below uses these directly.
   double AIC = 0, AICc = 0, SBC = 0, HQC = 0, obj = 0;
   double infoN = 0;
-  vec innovations; // modelTF's (TFResult::innovations), padded at the front with NaN up to length N
+  vec innovations; // the residuals: modelTF's (TFResult::innovations), not padded (N minus the differencing order)
   int convergenceFlag = 0;
   std::string convergence;
   std::vector<std::string> atBound; // held on a bound: ES parameters (ETSBounds::Usual), "ma<j>"/"ar<j>" (partial autocorrelation j)
@@ -251,6 +259,10 @@ struct ETSResult {
   // Hannan-Rissanen choice was white noise, so no joint fit was made).
   bool armaIdentified = false;
   int armaMaxOrder = 0, armaHrP = 0, armaHrQ = 0;
+  // The pruning (ModelETSOptions::minAbsTStat): whether it reduced an
+  // order, and the orders of the fit it was applied to.
+  bool armaPruned = false;
+  int armaPrunedFromP = 0, armaPrunedFromQ = 0;
   double armaScoreWhite = arma::datum::nan, armaScoreArma = arma::datum::nan;
   std::vector<double> cycles;    // the cycles fitted (trigonometric types), in the order of comp's columns
   CycleSelection cycleSelection; // ModelETSOptions's cycle selection only (done true)
@@ -337,6 +349,7 @@ struct AutoETSOptions {
   // the selected type is not seasonal).
   bool armaAuto = false;
   int armaMaxOrder = -1;
+  double minAbsTStat = 1.5; // ModelETSOptions::minAbsTStat, for armaAuto
   // Trigonometric seasonality (ModelETSOptions::harmonicsOf/cycles):
   // harmonicsOf non-empty (the periods of the seasonalities), the seasonal
   // candidates are NT/AT/DT instead of NA/AA/DA (NN/AN/DN still compete with

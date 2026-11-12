@@ -180,3 +180,14 @@ test_that("plot works with dated forecasts", {
   expect_silent(plot(f))
   expect_silent(plot(tf(ts(ly, frequency = 12), model = airline, h = 6)))
 })
+
+test_that("the residuals of a fit to a dated data frame are a data frame with its dates", {
+  dates <- seq(as.Date("1949-01-01"), by = "month", length.out = 144)
+  df <- data.frame(date = dates, pax = log(as.numeric(AirPassengers)))
+  f <- tf(df, model = "(1+p1*B)(1+p2*B12)/(1-B)(1-B12)", h = NULL)
+  r <- f$residuals
+  expect_true(is.data.frame(r))
+  expect_identical(names(r), c("date", "residuals"))
+  expect_equal(r$date, dates[14:144])
+  expect_identical(residuals(f), r)
+})

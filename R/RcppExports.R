@@ -57,8 +57,8 @@ tsengine_armaExact_cpp <- function(w, num, ar, nfor) {
     .Call(`_tsengine_tsengine_armaExact_cpp`, w, num, ar, nfor)
 }
 
-tsengine_modelETS_cpp <- function(y, u, model, nofs_empty, nofs_is_count, nofs_count, nofs_future, method, outlier, par0, optimizer, infoCriterionRefN, bounds, seasonalPeriods, components, armaP, armaQ, armaAuto, armaMaxOrder, armaCriterion, cycles, harmonicsOf, exactCriteria) {
-    .Call(`_tsengine_tsengine_modelETS_cpp`, y, u, model, nofs_empty, nofs_is_count, nofs_count, nofs_future, method, outlier, par0, optimizer, infoCriterionRefN, bounds, seasonalPeriods, components, armaP, armaQ, armaAuto, armaMaxOrder, armaCriterion, cycles, harmonicsOf, exactCriteria)
+tsengine_modelETS_cpp <- function(y, u, model, nofs_empty, nofs_is_count, nofs_count, nofs_future, method, outlier, par0, optimizer, infoCriterionRefN, bounds, seasonalPeriods, components, armaP, armaQ, armaAuto, armaMaxOrder, armaCriterion, cycles, harmonicsOf, exactCriteria, minAbsTStat) {
+    .Call(`_tsengine_tsengine_modelETS_cpp`, y, u, model, nofs_empty, nofs_is_count, nofs_count, nofs_future, method, outlier, par0, optimizer, infoCriterionRefN, bounds, seasonalPeriods, components, armaP, armaQ, armaAuto, armaMaxOrder, armaCriterion, cycles, harmonicsOf, exactCriteria, minAbsTStat)
 }
 
 tsengine_harmonicCandidates_cpp <- function(fundamentals) {
@@ -69,7 +69,7 @@ tsengine_etsComponents_cpp <- function(y, code, seasonalPeriods, par, tfout, arm
     .Call(`_tsengine_tsengine_etsComponents_cpp`, y, code, seasonalPeriods, par, tfout, armaP, armaQ, cycles, harmonicsOf)
 }
 
-tsengine_modelETSauto_cpp <- function(y, seasonalPeriods, method, optimizer, infoCriterion, boxcox, boxcoxLambda, boxcoxSearchLower, boxcoxSearchUpper, h, u, inputModels, bounds, components, armaP, armaQ, armaAuto, armaMaxOrder, cycles, harmonicsOf) {
-    .Call(`_tsengine_tsengine_modelETSauto_cpp`, y, seasonalPeriods, method, optimizer, infoCriterion, boxcox, boxcoxLambda, boxcoxSearchLower, boxcoxSearchUpper, h, u, inputModels, bounds, components, armaP, armaQ, armaAuto, armaMaxOrder, cycles, harmonicsOf)
+tsengine_modelETSauto_cpp <- function(y, seasonalPeriods, method, optimizer, infoCriterion, boxcox, boxcoxLambda, boxcoxSearchLower, boxcoxSearchUpper, h, u, inputModels, bounds, components, armaP, armaQ, armaAuto, armaMaxOrder, cycles, harmonicsOf, minAbsTStat) {
+    .Call(`_tsengine_tsengine_modelETSauto_cpp`, y, seasonalPeriods, method, optimizer, infoCriterion, boxcox, boxcoxLambda, boxcoxSearchLower, boxcoxSearchUpper, h, u, inputModels, bounds, components, armaP, armaQ, armaAuto, armaMaxOrder, cycles, harmonicsOf, minAbsTStat)
 }
 

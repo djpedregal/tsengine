@@ -137,11 +137,17 @@ struct TFResult {
   std::vector<std::string> model; // final model, with outlier terms appended
   double AIC = 0, AICc = 0, SBC = 0, HQC = 0, obj = 0;
   double infoN = 0; // sample size AIC/AICc/SBC/HQC/log-likelihood were actually computed from
-  // Fits by the exact method (or ModelTFOptions::exactCriteria): the exact
-  // likelihood's standardized prediction errors e_t / sqrt(D_t) of the
-  // differenced series, aligned with the end of y (element i at time
-  // y.n_elem - innovations.n_elem + i), NaN at missing observations; empty
-  // otherwise.
+  // The residuals: the exact likelihood's standardized prediction errors
+  // e_t / sqrt(D_t) of the differenced series (D_t the variance of term t
+  // relative to the innovation variance, -> 1), at the estimates, whatever
+  // the method (a conditional or unestimated fit gets one exact evaluation
+  // more for them). Aligned with the end of y (element i at time y.n_elem -
+  // innovations.n_elem + i; y.n_elem minus the differencing order elements),
+  // NaN at missing observations, and all NaN where the exact likelihood
+  // can't be evaluated or, with ModelTFOptions::factoredNoise, where neither
+  // Durbin-Levinson nor the square root reproduces the factored likelihood.
+  // Empty with ModelTFOptions::report false (unless the criteria are exact).
+  // `e` holds the conditional residuals (zero presample), used internally.
   vec innovations;
   int convergenceFlag = 0;   // qnpp::stopCriteria code from the final optimizer stage, 0 if never estimated
   std::string convergence;   // human-readable label for convergenceFlag (see convergenceLabel() in modeltf.cpp)
@@ -181,10 +187,11 @@ struct ModelTFOptions {
   // Parameters held at their par0 values (positions in par; par0 required):
   // TFCallArgs::fixedPar. Not listed in TFResult::atBound.
   arma::uvec fixedPar;
-  // false: no parameter/statistics block in `table` and no unit-root or
-  // cancellation checks (TFCallArgs::out/unit) -- for callers that only use
-  // the numbers, e.g. the candidates of an automatic search. Everything in
-  // TFResult other than `table` is unaffected.
+  // false: no parameter/statistics block in `table`, no unit-root or
+  // cancellation checks (TFCallArgs::out/unit) and, for conditional or
+  // unestimated fits, no TFResult::innovations (the exact evaluation they
+  // need) -- for callers that only use the numbers, e.g. the candidates of
+  // an automatic search. Everything else in TFResult is unaffected.
   bool report = true;
   // false: covpar is NaN and the observed Hessian behind it (2 gradients
   // per parameter) is skipped (TFCallArgs::out3) -- for fits whose standard

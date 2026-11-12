@@ -162,3 +162,48 @@ print.tsengine_ets_auto <- function(x, ...) {
   print(x$fit)
   invisible(x)
 }
+
+#' Residuals of a fitted model
+#'
+#' The residuals of a fit by \code{\link{tf}} or \code{\link{ets}}: the
+#' standardized one-step prediction errors of the exact likelihood at the
+#' estimates (the component \code{residuals} of the fit), whatever the
+#' estimation method. For an \code{\link{ets}} fit, those of its ARIMA
+#' reduced form.
+#'
+#' Each residual is \eqn{e_t / \sqrt{D_t}}: \eqn{e_t} is the error of the
+#' prediction of the differenced series at \eqn{t} from its past (the
+#' prediction-error decomposition of the exact likelihood, with no presample
+#' values assumed) and \eqn{D_t} its variance relative to the innovation
+#' variance, which tends to 1 as \eqn{t} grows. So the residuals are
+#' homoscedastic, in the units of the series on the model's scale (Box-Cox
+#' transformed, if a transform was applied), and serially uncorrelated when
+#' the model is right: they are what residual diagnostics (autocorrelation,
+#' normality tests) should be computed on. There is one residual per
+#' observation of the differenced series: the first observations, lost to
+#' differencing, have none, and the residuals are aligned with the end of
+#' \code{y}. They are \code{NA} at missing observations.
+#'
+#' @param object A fit returned by \code{\link{tf}} or \code{\link{ets}}.
+#' @param ... Not used.
+#'
+#' @return \code{object$residuals}: the residuals in the type of \code{y}
+#'   with its dates when \code{y} had them (a \code{ts}, \code{zoo} or
+#'   \code{xts} series, or a data frame with the date column and a column
+#'   \code{residuals}), else a numeric vector.
+#'
+#' @examples
+#' \donttest{
+#' fit <- tf(log(AirPassengers), model = c("(1+ma1*B)(1+sma1*B12)/(1-B)(1-B12)"), h = NULL)
+#' r <- residuals(fit)
+#' acf(r)
+#' }
+#'
+#' @method residuals tsengine_fit
+#' @export
+residuals.tsengine_fit <- function(object, ...) object$residuals
+
+#' @rdname residuals.tsengine_fit
+#' @method residuals tsengine_ets
+#' @export
+residuals.tsengine_ets <- function(object, ...) residuals.tsengine_fit(object, ...)

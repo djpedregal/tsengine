@@ -227,8 +227,9 @@ abline(v = as.Date("2009-07-22"), col = "red", lty = 2)
 `outlier` and no inputs, `tf()` switches to an outlier-robust
 identification: it alternates outlier detection and the order search, so
 that the shift does not distort the choice of the model. Here the model is
-the same as without outliers, and so are the outliers of the airline model;
-Exponential Smoothing keeps only the main shift.
+the one found without outliers but for the weekly moving average, now of
+order one, and the outliers are those of the airline model; Exponential
+Smoothing keeps only the main shift.
 
 ```{r outliers-auto}
 mAutoOut <- tf(demand, seasonal_periods = c(24, 168), boxcox = "loglevel", outlier = 8, h = 168)
@@ -298,9 +299,10 @@ pEts  <- ets(price, seasonal_periods = c(24, 168), boxcox = "loglevel", h = 168)
 pEts
 ```
 
-`tf()` identifies an ARIMA(1,1,1)(2,0,0)$_{24}$(0,1,1)$_{168}$ model, with a
-weekly difference and a daily autoregression, and `ets()` a damped trend
-with both seasonal components (`DA`).
+`tf()` identifies an ARIMA(0,1,1)(1,0,1)$_{24}$(0,1,1)$_{168}$ model, with a
+weekly difference and a daily ARMA(1,1) factor instead of a daily
+difference, and `ets()` a damped trend with both seasonal components
+(`DA`).
 
 ### Forecasting the last week
 
@@ -318,9 +320,10 @@ plot(fplot(elec$price[week2], pyP, forecast = "all", names = "price"))
 ```
 
 In the plot, F1 is the airline model, F2 the automatic `tf()` and F3 the
-automatic `ets()`. The airline model, as good as any for demand, is the
-least accurate for prices: it forecasts the week too low, with the widest
-intervals. Exponential Smoothing gives the most accurate point forecasts;
-the automatic `tf()` forecasts the week too high. The intervals go the other
-way: those of the automatic `tf()` are three times narrower than those of
-`ets()`, still cover nearly every hour, and get the best interval score.
+automatic `ets()`. The two ARIMA models forecast the week too low and are
+close to each other: the airline model, as good as any for demand, is the
+least accurate for prices, with the widest intervals, and the automatic
+`tf()` is only slightly better. Exponential Smoothing gives the most
+accurate point forecasts, almost without bias, and also the narrowest
+intervals, which still cover every hour: it gets the best interval score
+too.
