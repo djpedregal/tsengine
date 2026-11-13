@@ -83,15 +83,15 @@ browseVignettes("tsengine")
 
 ## References
 
+- Pedregal, D. J. (2022). Automatic identification and forecasting of
+  structural unobserved components models with UComp. *Journal of
+  Statistical Software*, 103(9), 1-33.
+  <https://doi.org/10.18637/jss.v103.i09>
 - Gómez, V. and Maravall, A. (2001). Automatic modeling methods for
   univariate series. In D. Peña, G. C. Tiao and R. S. Tsay (eds.),
   *A Course in Time Series Analysis*. Wiley.
 - Hyndman, R. J. and Khandakar, Y. (2008). *Journal of Statistical
   Software*, 27(3).
-- Pedregal, D. J. (2022). Automatic identification and forecasting of
-  structural unobserved components models with UComp. *Journal of
-  Statistical Software*, 103(9), 1-33.
-  <https://doi.org/10.18637/jss.v103.i09>
 
 ## License
 
