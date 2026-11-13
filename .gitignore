@@ -19,3 +19,6 @@ src/symbols.rds
 # OS
 Thumbs.db
 .DS_Store
+
+# RStudio project file (local)
+*.Rproj
