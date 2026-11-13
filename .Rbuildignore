@@ -8,3 +8,4 @@
 ^tools$
 ^\.[a-z]+$
 ^\.claude$
+^man/figures$
