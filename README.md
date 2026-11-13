@@ -88,9 +88,10 @@ browseVignettes("tsengine")
   *A Course in Time Series Analysis*. Wiley.
 - Hyndman, R. J. and Khandakar, Y. (2008). *Journal of Statistical
   Software*, 27(3).
-- De Livera, A. M., Hyndman, R. J. and Snyder, R. D. (2011). Forecasting
-  time series with complex seasonal patterns using exponential smoothing.
-  *Journal of the American Statistical Association*, 106(496), 1513-1527.
+- Pedregal, D. J. (2022). Automatic identification and forecasting of
+  structural unobserved components models with UComp. *Journal of
+  Statistical Software*, 103(9), 1-33.
+  <https://doi.org/10.18637/jss.v103.i09>
 
 ## License
 
