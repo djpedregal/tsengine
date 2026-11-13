@@ -5,12 +5,12 @@ Version: 0.1.0
 Authors@R: person("Diego", "J. Pedregal", email = "diego.pedregal@uclm.es",
     role = c("aut", "cre"))
 Description: Fits Box-Jenkins ARIMA and multi-input transfer-function
-    (ARIMAX) models by (conditional or exact) maximum likelihood, with
+    models by (conditional or exact) maximum likelihood, with
     automatic detection of additive (AO), innovative (IO), level-shift
-    (LS) and transitory-change (TC) outliers, automatic SARIMA order
-    identification with any number of seasonal periods, and Exponential
-    Smoothing. The estimation engine is written in C++ on top of
-    'Armadillo', with a bundled quasi-Newton/trust-region optimizer.
+    (LS) and transitory-change (TC) outliers, automatic ARIMA order
+    identification with any number of seasonal periods, and reduced form
+    Exponential Smoothing. The estimation engine is written in C++ on 
+    top of 'Armadillo', with a bundled quasi-Newton/trust-region optimizer.
 License: GPL (>= 3)
 Encoding: UTF-8
 LazyData: true

@@ -6,7 +6,7 @@
 \alias{tsengine-package}
 \title{tsengine: Transfer Function and Box-Jenkins Time Series Modeling}
 \description{
-Fits Box-Jenkins ARIMA and multi-input transfer-function (ARIMAX) models by (conditional or exact) maximum likelihood, with automatic detection of additive (AO), innovative (IO), level-shift (LS) and transitory-change (TC) outliers, automatic SARIMA order identification with any number of seasonal periods, and Exponential Smoothing. The estimation engine is written in C++ on top of 'Armadillo', with a bundled quasi-Newton/trust-region optimizer.
+Fits Box-Jenkins ARIMA and multi-input transfer-function models by (conditional or exact) maximum likelihood, with automatic detection of additive (AO), innovative (IO), level-shift (LS) and transitory-change (TC) outliers, automatic ARIMA order identification with any number of seasonal periods, and reduced form Exponential Smoothing. The estimation engine is written in C++ on top of 'Armadillo', with a bundled quasi-Newton/trust-region optimizer.
 }
 \author{
 \strong{Maintainer}: Diego J. Pedregal \email{diego.pedregal@uclm.es}

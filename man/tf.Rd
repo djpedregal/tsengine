@@ -256,8 +256,8 @@ used to choose \code{d}. Default \code{0.463}.}
 \item{seasonal_diff_threshold}{Automatic identification: threshold of the
 seasonal-differencing heuristic. Default \code{0.8}.}
 
-\item{robust_max_rounds}{Outlier-robust identification only (see its own
-section): maximum number of robustify/identify/re-detect rounds (round
+\item{robust_max_rounds}{Outlier-robust identification only (automatic
+mode with outlier detection and no \code{u}): maximum number of robustify/identify/re-detect rounds (round
 0, the initial airline-model robustify step, is always run; this caps
 how many identification rounds follow it). Default \code{2}, the
 underlying algorithm's own default.}
@@ -416,75 +416,15 @@ polynomials in the backshift operator (see \code{model}).
 When \code{model} is given, the model is estimated as specified. When
 \code{model} is \code{NULL} (the default) -- or its first (noise)
 element is \code{NA} -- the noise model is identified automatically
-first, and the identified model is then estimated exactly as if it had
-been written by hand (so \code{method}, \code{outlier} and \code{h}
-apply to it as usual) -- \strong{except} when \code{outlier} requests
-detection and no \code{u} is given, in which case identification itself
-switches to the robust algorithm described below, which already detects
-and corrects outliers as part of identifying the model.
+first (the stepwise search of Hyndman & Khandakar, 2008, generalized to
+several seasonal periods; details in the \code{auto} component), and the
+identified model is then estimated exactly as if it had been written by
+hand (so \code{method}, \code{outlier} and \code{h} apply to it as
+usual) -- \strong{except} when \code{outlier} requests detection and no
+\code{u} is given, in which case identification itself switches to the
+outlier-robust algorithm of Gomez & Maravall (2001), which detects and
+corrects outliers as part of identifying the model.
 }
-\section{Automatic identification}{
-
-The stepwise SARIMA search of Hyndman & Khandakar (2008, Journal of
-Statistical Software 27(3)), generalized to any number of seasonal periods. It only
-ever searches the noise orders \eqn{(p,d,q)(P,D,Q)_s} (one or more
-seasonal factors) and whether to include a constant -- transfer-function
-input orders are never searched: each input enters every candidate with
-the fixed dynamics given in \code{model} (a static gain when
-\code{model = NULL}); outlier detection is off during the search and
-applied, if requested, to the identified model only. \code{d} is chosen
-by repeated KPSS tests, each seasonal \code{D} by an explicit heuristic
-(difference while the fitted coefficient of \eqn{y_t} on \eqn{y_{t-s}}
-is at least \code{seasonal_diff_threshold} -- a documented heuristic,
-not a calibrated test, since the usual seasonal unit-root tests have no
-critical values for arbitrary or multiple periods), both decided once,
-\emph{before} any information-criterion comparison (AIC-type criteria
-cannot compare models with different differencing). The AR/MA orders are
-then chosen by a greedy stepwise search on \code{info_criterion} (see
-\code{hk_method}), every candidate re-scored on a common sample size
-before picking the winner, and the winner's highest-lag coefficients
-with \eqn{|t|} below \code{min_abs_tstat} are then pruned. Finally, an
-autoregressive factor (regular or seasonal) of the winner with a real root
-practically on the unit circle (inverse root above 0.997) is replaced by
-one more difference of its own lag and one autoregressive order less, and
-the model is estimated again, without constant; the replacement is undone
-if the new fit has a moving-average root on the unit circle (a sign that
-the difference was not needed).
-
-No Box-Cox transform is applied unless \code{boxcox} asks for one, e.g.
-\code{"loglevel"} (Gomez-Maravall's own test, sec 7.3.1) or \code{"auto"}
-(Guerrero's method). The details of the search are returned in the
-\code{auto} component.
-}
-
-\section{Outlier-robust identification}{
-
-Requesting outlier detection (\code{outlier[1] != 0}) in automatic mode,
-with no \code{u}, switches identification itself to Gomez & Maravall's
-(2001) combined algorithm (sec 7.4.3-7.4.4), instead of identifying once
-with no outlier awareness and only detecting outliers afterward on the
-result: a default airline model is fit at a high (\code{outlier[1]})
-outlier-detection critical value to get a robustified series, the real
-noise model is identified from that series (as described above),
-outliers are re-detected for that model on
-the \emph{original} series, and the identify/re-detect cycle repeats
-(each round working from the newest round's own outlier-corrected
-series) up to \code{robust_max_rounds} times or until the identified
-model stops changing between rounds. This exists because outliers bias
-plain identification (an unmodeled level shift, say, can masquerade as
-extra differencing or AR/MA order) -- the price is cost, not just
-outcome: every round re-runs the full order search, so this is several
-times more expensive than identifying once. \code{u} isn't supported
-here (the underlying procedure only ever identifies noise orders),
-so a model with transfer-function inputs always falls back to the plain,
-single-pass search described above regardless of \code{outlier} -- the
-one case where requesting outlier detection does not switch to this
-algorithm. \code{outlier[2:5]} (the AO/IO/LS/TC on/off flags) only
-apply to the \emph{final} detection pass (the one whose result is
-actually returned); every robustify/re-detect round in between always
-detects all four types, by the underlying algorithm's own design.
-}
-
 \examples{
 \donttest{
 y <- log(box_jenkins_airpas)
@@ -497,7 +437,7 @@ fit
 fit2 <- tf(y, model = list(c(0, 1, 1, 0, 1, 1, 12)))
 
 # Automatic identification with outlier detection: outlier-robust
-# identification (see its own section) since outlier[1] != 0 and no u
+# identification since outlier[1] != 0 and no u
 fit3 <- tf(y, seasonal_periods = 12, outlier = 3.5)
 fit3$auto$noise_orders
 

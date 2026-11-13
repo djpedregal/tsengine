@@ -27,8 +27,7 @@ A matrix with one row per observation (a \code{ts}, \code{zoo} or
   state rather than a part of the series: the other columns add up to
   the series. Always on the original scale of \code{y}: with a Box-Cox
   transform the components are taken back one after the other so that
-  they still add up to \code{y} (see \emph{Decomposition} in
-  \code{\link{ets}}). The irregular is \code{NA} at missing observations.
+  they still add up to \code{y}. The irregular is \code{NA} at missing observations.
   With ARMA errors, the irregular is the ARMA error (see \code{\link{ets}}).
 }
 \description{
@@ -39,9 +38,10 @@ estimated again. For a fit made with \code{fast = TRUE} (the default),
 which has no \code{comp}, it is exactly what \code{fast = FALSE} would
 have returned as \code{comp}; for a fit made with \code{fast = FALSE} it
 is that \code{comp}. So a model can be selected and forecast quickly,
-and decomposed afterwards only if wanted. See the section
-\emph{Decomposition} of \code{\link{ets}} for how the components are
-computed.
+and decomposed afterwards only if wanted. The components come from the
+recursions of the model itself (one error drives every component), with
+the initial state and the errors at missing observations estimated by
+least squares.
 }
 \examples{
 \donttest{
