@@ -17,7 +17,7 @@ optimizer.
 - **Automatic identification**: stepwise SARIMA search
   (Hyndman & Khandakar, 2008), generalized to any number of seasonal
   periods. Combined with outlier detection, it switches to an outlier-robust
-  identification (Gomez & Maravall, 2001).
+  identification (Gómez & Maravall, 2001).
 - **Outlier detection**: additive (AO), innovative (IO), level-shift (LS)
   and transitory-change (TC) outliers.
 - **Exponential Smoothing** (`ets()`): simple, Holt and damped trend, with
@@ -83,7 +83,7 @@ browseVignettes("tsengine")
 
 ## References
 
-- Gomez, V. and Maravall, A. (2001). Automatic modeling methods for
+- Gómez, V. and Maravall, A. (2001). Automatic modeling methods for
   univariate series. In D. Peña, G. C. Tiao and R. S. Tsay (eds.),
   *A Course in Time Series Analysis*. Wiley.
 - Hyndman, R. J. and Khandakar, Y. (2008). *Journal of Statistical

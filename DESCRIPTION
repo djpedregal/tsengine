@@ -12,6 +12,8 @@ Description: Fits Box-Jenkins ARIMA and multi-input transfer-function
     Exponential Smoothing. The estimation engine is written in C++ on 
     top of 'Armadillo', with a bundled quasi-Newton/trust-region optimizer.
 License: GPL (>= 3)
+URL: https://github.com/djpedregal/tsengine
+BugReports: https://github.com/djpedregal/tsengine/issues
 Encoding: UTF-8
 LazyData: true
 Depends: R (>= 3.5)
