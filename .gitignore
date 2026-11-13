@@ -22,3 +22,6 @@ Thumbs.db
 
 # RStudio project file (local)
 *.Rproj
+
+# Local development script
+main.R
