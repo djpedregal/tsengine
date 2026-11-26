@@ -10,7 +10,8 @@
 # Returns a "tsengine_auto" list: noise_orders, include_mean, fit, tried,
 # boxcox_applied, boxcox_lambda, unit_roots_differenced -- same shape as model_tf_auto()'s own
 # result (AutoArimaCandidate's score/aicc both hold the candidate's own
-# BIC_{p,q} here, not an AIC-family value). Not exported.
+# BIC_{p,q} here, not an AIC-family value). forecast_variance_df: tf()'s
+# forecast_variance = "df", the final fit's. Not exported.
 model_tf_auto_gm <- function(y,
                              seasonal_periods = integer(0),
                              u = NULL,
@@ -33,7 +34,8 @@ model_tf_auto_gm <- function(y,
                              optimizer = c("trustregion", "armijo", "fletcher"),
                              parsimony_threshold = 0.02,
                              h = 12,
-                             method = c("EML", "CML")) {
+                             method = c("EML", "CML"),
+                             forecast_variance_df = TRUE) {
   boxcox <- match.arg(boxcox)
   optimizer <- match.arg(optimizer)
   method <- match.arg(method)
@@ -82,7 +84,7 @@ model_tf_auto_gm <- function(y,
     isTRUE(hr_bias_correct),
     optimizer,
     as.numeric(parsimony_threshold),
-    if (is.null(h)) 0L else as.integer(h)[1], method)
+    if (is.null(h)) 0L else as.integer(h)[1], method, isTRUE(forecast_variance_df))
 
   res <- snake_names(res)
   res$noise_orders <- as.vector(res$noise_orders)

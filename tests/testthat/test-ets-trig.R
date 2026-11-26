@@ -506,19 +506,23 @@ test_that("the trigonometric decomposition is the least-squares one over the see
 
 test_that("trigonometric decomposition through ets() and components()", {
   y <- box_jenkins_airpas
-  # Box-Cox: the components are taken back to the original scale, where
-  # they still add up to y
+  # Box-Cox: comp on the transformed scale, where it adds up to log(y); on
+  # request taken back to the original scale, where it adds up to y
   f <- ets(y, model = "AT", harmonics = harmonics12, boxcox = "fixed", boxcox_lambda = 0, fast = FALSE)
   expect_identical(colnames(f$comp), c("level", "slope", "season1", "irregular"))
-  expect_equal(unname(rowSums(f$comp[, -2])), as.numeric(y), tolerance = 1e-10)
+  expect_equal(unname(rowSums(f$comp[, -2])), as.numeric(log(y)), tolerance = 1e-10)
+  fo <- components(f, scale = "original")
+  expect_equal(unname(rowSums(fo[, -2])), as.numeric(y), tolerance = 1e-10)
   # a fast fit decomposed afterwards gives the same
   f0 <- ets(y, model = "AT", harmonics = harmonics12, boxcox = "fixed", boxcox_lambda = 0)
   expect_null(f0$comp)
   expect_equal(components(f0), f$comp)
+  expect_equal(components(f0, scale = "original"), fo)
   # the six harmonics add up to a seasonal pattern with mean ~0 over a year
   # (on the log scale: level * (exp(seasonal) - 1) on the original one)
-  seas <- log1p(f$comp[, "season1"] / f$comp[, "level"])
-  expect_lt(abs(mean(seas[13:144])), 0.02)
+  expect_lt(abs(mean(f$comp[13:144, "season1"])), 0.02)
+  seas <- log1p(fo[, "season1"] / fo[, "level"])
+  expect_equal(seas, f$comp[, "season1"], tolerance = 1e-8)
   # inputs: their contribution is a column of its own, not in the cycles
   ly <- as.numeric(log(y))
   x <- c(rep(0, 70), rep(1, 74))

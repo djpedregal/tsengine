@@ -249,24 +249,72 @@ test_that("method = 'NONE' estimates nothing: par stays at par0", {
   expect_false(isTRUE(all.equal(f$obj, f2$obj)))
 })
 
-test_that("fast mode scores HK candidates by Hannan-Rissanen unless asked otherwise", {
+test_that("method_ident chooses the HK search's scoring (HR by default); method the final fit", {
   y <- log(as.numeric(box_jenkins_airpas))
   f_hr <- tf(y, seasonal_periods = 12, boxcox = "none")
-  f_ml <- tf(y, seasonal_periods = 12, boxcox = "none", hk_method = "ML")
-  f_slow <- tf(y, seasonal_periods = 12, boxcox = "none", fast = FALSE)
+  f_cml <- tf(y, seasonal_periods = 12, boxcox = "none", method_ident = "CML")
+  f_eml <- tf(y, seasonal_periods = 12, boxcox = "none", method_ident = "EML")
   expect_equal(f_hr$auto$noise_orders,
                model_tf_auto(y, seasonal_periods = 12, identification_method = "HR")$noise_orders)
-  expect_equal(f_ml$auto$noise_orders, model_tf_auto(y, seasonal_periods = 12)$noise_orders)
-  expect_equal(f_slow$auto$noise_orders, f_ml$auto$noise_orders)
-  # the final estimation follows `method` either way
-  f_cml <- tf(y, seasonal_periods = 12, boxcox = "none", method = "CML")
-  expect_match(f_cml$table, "Estimation method: conditional", fixed = TRUE)
-  # a rational input keeps ML scoring by default (Hannan-Rissanen can't take it)
+  expect_equal(f_cml$auto$noise_orders,
+               model_tf_auto(y, seasonal_periods = 12, exact_search_max_n = 0)$noise_orders)
+  a_eml <- model_tf_auto(y, seasonal_periods = 12, exact_search_max_n = Inf, exact_search_max_period = Inf)
+  expect_equal(f_eml$auto$noise_orders, a_eml$noise_orders)
+  expect_equal(f_eml$par, a_eml$fit$par)
+  # fast is ignored
+  expect_equal(tf(y, seasonal_periods = 12, boxcox = "none", fast = FALSE)$par, f_hr$par)
+  # the final estimation follows `method` whatever the search
+  for (mi in c("HR", "CML", "EML")) {
+    f <- tf(y, seasonal_periods = 12, boxcox = "none", method = "CML", method_ident = mi)
+    expect_match(f$table, "Estimation method: conditional", fixed = TRUE)
+    f <- tf(y, seasonal_periods = 12, boxcox = "none", method_ident = mi)
+    expect_false(grepl("Estimation method: conditional", f$table, fixed = TRUE))
+  }
+  expect_error(tf(y, seasonal_periods = 12, method_ident = "ML"))
+  # a rational input: the default falls back to CML (Hannan-Rissanen can't
+  # take it), an explicit "HR" is an error
   set.seed(1)
   x <- rnorm(length(y))
-  fx <- tf(y + 0.3 * as.numeric(stats::filter(x, 0.5, "recursive")), u = x,
-           model = list(NA, c(0, 1)), boxcox = "none", h = NULL)
+  yx <- y + 0.3 * as.numeric(stats::filter(x, 0.5, "recursive"))
+  fx <- tf(yx, u = x, model = list(NA, c(0, 1)), boxcox = "none", h = NULL)
   expect_s3_class(fx, "tsengine_fit")
+  expect_equal(fx$par, tf(yx, u = x, model = list(NA, c(0, 1)), boxcox = "none", h = NULL,
+                          method_ident = "CML")$par)
+  expect_error(tf(yx, u = x, model = list(NA, c(0, 1)), boxcox = "none", h = NULL, method_ident = "HR"),
+               "method_ident")
+  expect_error(tf(yx, u = x, model = c(NA, "(w0)"), boxcox = "none", h = NULL, method_ident = "HR"),
+               "method_ident")
+  # a static gain is fine with HR
+  expect_s3_class(tf(yx, u = x, boxcox = "none", h = NULL, method_ident = "HR"), "tsengine_fit")
+})
+
+test_that("conditional forecasts of a short series: fewer residuals than MA lags, zero steps", {
+  # 37 monthly observations, (1,0,0)(1,1,0)[12]: 12 conditional residuals for
+  # the 12 lags of the seasonal difference's MA in the forecast recursion
+  y <- log(as.numeric(box_jenkins_airpas))[1:37]
+  m <- "1/(1-ar1*B1)(1-sar1_1*B12)(1-B12)"
+  drift <- matrix(seq_along(y))
+  f <- model_tf(y, u = drift, model = c(m, "(u1_b0)"), method = "CML", h = matrix(37 + 1:6))
+  expect_length(f$py, 6)
+  expect_true(all(is.finite(f$py)))
+  expect_length(model_tf(y, model = m, method = "CML", h = 0)$py, 0)
+  expect_length(model_tf(y, model = m, method = "CML", h = 6)$py, 6)
+  # the identification's internal refits by CML after an exact search
+  expect_s3_class(tf(y, seasonal_periods = 12, method_ident = "EML", method = "CML"), "tsengine_fit")
+})
+
+test_that("method_ident applies to the outlier-robust identification rounds", {
+  y <- log(as.numeric(box_jenkins_airpas))
+  y[60] <- y[60] + 0.3
+  for (mi in c("HR", "CML", "EML")) {
+    f <- tf(y, seasonal_periods = 12, outlier = 3.5, method_ident = mi)
+    expect_s3_class(f, "tsengine_fit")
+    expect_length(f$auto$noise_orders, 7L)
+  }
+  r_cml <- model_tf_auto_robust(y, seasonal_periods = 12, identification = "HK", critical_value = 3.5,
+                                identification_method = "ML", h = 12)
+  expect_equal(tf(y, seasonal_periods = 12, outlier = 3.5, method_ident = "CML")$auto$noise_orders,
+               r_cml$identification$noise_orders)
 })
 
 test_that("Box-Cox on data that can't take it is an error", {
@@ -479,11 +527,18 @@ test_that("constant in automatic mode: TRUE forces it, FALSE forbids it", {
   expect_false(grepl("constant", f0$table))
   set.seed(7)
   z <- cumsum(0.5 + arima.sim(list(ma = 0.4), 150))
-  f1 <- tf(z, constant = TRUE, h = 4)
+  # the search without its own drift: constant = TRUE adds one
+  f1 <- tf(z, constant = TRUE, allow_drift = FALSE, h = 4)
   expect_equal(f1$auto$noise_orders[2], 1)
+  expect_false(f1$auto$include_mean)
   expect_match(f1$table, "Model: ARIMA\\([0-9,]+\\) [+] drift\n")
   expect_equal(f1$model[length(f1$model)], "(drift)")
   expect_true(all(diff(as.numeric(f1$py)) > 0))
+  # by default (allow_drift = TRUE) the search keeps the drift itself
+  f2 <- tf(z, h = 4)
+  expect_true(f2$auto$include_mean)
+  expect_match(f2$table, "Model: ARIMA\\([0-9,]+\\) [+] drift\n")
+  expect_true(all(diff(as.numeric(f2$py)) > 0))
 })
 
 test_that("with inputs a count horizon holds them at their last value", {

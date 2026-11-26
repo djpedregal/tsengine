@@ -182,11 +182,11 @@ struct ModelETSOptions {
   int armaP = 0, armaQ = 0;
   // Automatic identification of the ARMA orders (armaP/armaQ are then
   // ignored; par0 not allowed): the ES model is fitted with white-noise
-  // errors (CML), every ARMA(p,q) with p, q <= armaMaxOrder is fitted to
+  // errors (by identMethod, CML by default), every ARMA(p,q) with p, q <= armaMaxOrder is fitted to
   // its residuals by Hannan-Rissanen (hannanrissanen.h; estimates outside
   // the stationary/invertible region discarded) and the best by
   // armaCriterion chosen; if it isn't white noise, the ES model with those
-  // ARMA errors is fitted jointly (CML, seeded with the white-noise ES
+  // ARMA errors is fitted jointly (identMethod, seeded with the white-noise ES
   // estimates and the Hannan-Rissanen coefficients) and kept only when it
   // beats the white-noise fit on armaCriterion over a common sample size
   // (both re-evaluated at their estimates, as modelETSauto's candidates).
@@ -201,6 +201,22 @@ struct ModelETSOptions {
   // ETSResult::arma*.
   bool armaAuto = false;
   double minAbsTStat = 1.5; // armaAuto's pruning threshold; 0 disables it
+  // Estimation method of armaAuto's identification fits (the white-noise
+  // fit whose residuals Hannan-Rissanen reads, the joint ES + ARMA fit, and
+  // the comparison of the two): "CML" (default, the conditional residuals
+  // and their criteria) or "EML" (exact ML, Hannan-Rissanen on the exact
+  // likelihood's standardized prediction errors, and both fits compared by
+  // the exact likelihood's criteria, ModelTFOptions::exactCriteria, on
+  // their common sample). The kept model is fitted by `method` either way.
+  std::string identMethod = "CML";
+  // The conditional likelihood with its initial conditions estimated
+  // instead of zero (ModelTFOptions::estimateInitial): for a reduced form
+  // the fit with the initial states estimated. false: the zero start.
+  bool estimateInitial = false;
+  // The forecast variance with its degrees-of-freedom correction
+  // (ModelTFOptions::forecastVarianceDf; the initial states estimated with
+  // estimateInitial count among the parameters).
+  bool forecastVarianceDf = true;
   // Largest p and q tried by armaAuto. < 0 (default):
   // min(max(2, s - 4), 6), s the smallest seasonal period (seasonalPeriods,
   // else the type code's period for a seasonal type), 5 without seasonality.
@@ -247,6 +263,7 @@ struct ETSResult {
   // parsing `table`; modelETSauto() below uses these directly.
   double AIC = 0, AICc = 0, SBC = 0, HQC = 0, obj = 0;
   double infoN = 0;
+  int initialParams = 0; // TFResult::initialParams of the reduced-form fit
   vec innovations; // the residuals: modelTF's (TFResult::innovations), not padded (N minus the differencing order)
   int convergenceFlag = 0;
   std::string convergence;
@@ -317,7 +334,18 @@ struct AutoETSOptions {
   // modelets.h for how K>=2 is handled (bounds, Box-Cox, the
   // common-sample-size pass, the decomposition).
   std::vector<int> seasonalPeriods = {12};
-  std::string method = "EML";
+  std::string method = "EML"; // the final fit of the winning type
+  // How the candidates are fitted and compared: "CML" (default) fits them by
+  // conditional ML and compares their conditional criteria on the common
+  // sample; "EML" fits them by exact ML and compares the exact likelihood's
+  // criteria (ModelTFOptions::exactCriteria) on the common sample. Also the
+  // identMethod of the final fit's armaAuto. In trigonometric mode (below)
+  // the candidates and the cycle selection are always exact, whatever this.
+  std::string identMethod = "CML";
+  // ModelETSOptions::estimateInitial, for every candidate and the final fit.
+  bool estimateInitial = false;
+  // ModelETSOptions::forecastVarianceDf of the final fit.
+  bool forecastVarianceDf = true;
   OptimizerMethod optimizer = OptimizerMethod::TrustRegion;
   InformationCriterion infoCriterion = InformationCriterion::AICc; // which criterion selects the winner (see autoarima.h)
   ETSBounds bounds = ETSBounds::None; // applied to every candidate and the final fit
@@ -326,6 +354,13 @@ struct AutoETSOptions {
   BoxCoxMode boxcox = BoxCoxMode::None; // see autoarima.h -- reused as-is; LogLevelTest uses logLevelTest() with seasonalPeriods
   double boxcoxLambda = 1.0;            // used only when boxcox == Fixed
   double boxcoxSearchLower = -1.0, boxcoxSearchUpper = 2.0; // Guerrero search range, used only when boxcox == Auto
+  // On the log scale (Box-Cox applied with lambda exactly 0), leave the
+  // types with an undamped additive trend (AN, AA, AT) out of the
+  // selection: an additive trend on the logs is an exponential trend in
+  // levels, which the selection picked on short series whose growth slows.
+  // The damped types still compete. false: every type, the behaviour
+  // before 2026-11-23. A given ES type (no selection) is never affected.
+  bool dampedTrendOnLog = true;
 
   // Optional transfer-function inputs, included identically in every
   // candidate type (and the final refit) -- never searched, same

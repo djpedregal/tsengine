@@ -116,6 +116,16 @@ double armaExactLevinson(const vec &w, const Poly &num, const Poly &ar);
 // with the square-root factorization's b, or when b failed.
 bool exactObjectivesAgree(double levinson, double squareRoot);
 
+// Whether the noise model (component 0) at x has a denominator factor with
+// parameters with a root inside the unit circle: a non-stationary AR factor
+// (numeric factors, the differences, are skipped). modelTF() restarts the
+// exact stage from the conditional stage's start when the conditional
+// estimates end there (ModelTFOptions::stationarityWeight). A non-invertible
+// MA seed is not restarted: the exact likelihood is valid there (the same
+// at the invertible mirror) and the invertibility penalty brings it back;
+// restarting those lost good seeds (worse exact optima on M1/M3).
+bool noiseARRootsInside(const ModelSpec &spec, const vec &x);
+
 // The exact (diffuse) likelihood of the noise n_1..n_T (undifferenced, no
 // missing values) of the model Delta(B) n_t = Theta(B) e_t in factored form
 // (FactoredNoise in modelspec.h), without multiplying the polynomials out:
@@ -181,5 +191,16 @@ double factoredMaxInverseRoot(const FactoredNoise &fn);
 // The noise series n = y - sum_i (w_i/d_i)(B) u_i (undifferenced; y with its
 // gaps already filled), as the exact likelihood sees it.
 vec noiseSeries(const vec &y, const mat &u, const std::vector<std::pair<Poly, Poly>> &polys);
+
+// The number of initial conditions of den(B) n_t = num(B) e_t:
+// max(deg den, deg num) (ModelTFOptions::estimateInitial).
+arma::uword initialConditionCount(const Poly &num, const Poly &den);
+
+// The residuals e_t, t = 1..N, of den(B) n_t = num(B) e_t (den with the
+// differences) with its r = initialConditionCount() values before the
+// sample estimated by least squares instead of zero, concentrated out:
+// e = e0 - H c, e0 from a zero start, H the impulse response of 1/num
+// started at t = 1..r (ModelTFOptions::estimateInitial). Throws if N <= r.
+vec residualsEstimatedInitial(const vec &n, const Poly &num, const Poly &den);
 
 } // namespace tf

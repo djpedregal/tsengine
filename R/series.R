@@ -217,11 +217,26 @@ comp_original_scale <- function(comp, y, lambda) {
   out
 }
 
-# components()/comp of an ets() fit as returned: on the original scale and
-# dated like y (see comp_original_scale(), date_matrix()).
-present_components <- function(comp, fit) {
-  date_matrix(comp_original_scale(comp, as.numeric(fit$y), fit$boxcox_lambda),
-              attr(fit, "series"))
+# components()/comp of an ets() fit as returned: dated like y (see
+# date_matrix()), on the model's scale (scale = "transformed", the scale
+# of fit$comp) or on y's (scale = "original", see comp_original_scale()).
+# Without a Box-Cox transform both are the same.
+present_components <- function(comp, fit, scale = "transformed") {
+  if (scale == "original") comp <- comp_original_scale(comp, as.numeric(fit$y), fit$boxcox_lambda)
+  date_matrix(comp, attr(fit, "series"))
+}
+
+# The plain numeric matrix (named columns) of what date_matrix() returned:
+# the date columns of a data frame dropped, ts/zoo/xts attributes removed.
+undate_matrix <- function(x) {
+  if (is.data.frame(x)) {
+    is_date <- vapply(x, function(col) inherits(col, date_classes), logical(1))
+    x <- as.matrix(as.data.frame(x)[!is_date])
+  }
+  nm <- colnames(x)
+  m <- matrix(as.numeric(unclass(x)), nrow = NROW(x))
+  colnames(m) <- nm
+  m
 }
 
 # Plain numbers out of a forecast in any of the forms date_forecasts() gives:
@@ -318,7 +333,7 @@ finish_fit <- function(fit, ys, lambda, level, biasadj, label, inputs = FALSE, c
   # y's dates, for the residuals below and what is computed from the fit
   # later (components())
   attr(fit, "series") <- series_dates(ys)
-  # the decomposition, now or by components() later: original scale, dated
+  # the decomposition, now or by components() later: model scale, dated
   if (inherits(fit, "tsengine_ets") && !is.null(fit$comp)) fit$comp <- present_components(fit$comp, fit)
   # the residuals, dated like the end of y (model scale)
   fit$residuals <- date_tail(as.numeric(fit$residuals), attr(fit, "series"), "residuals")

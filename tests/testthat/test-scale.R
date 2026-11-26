@@ -84,7 +84,7 @@ test_that("intervals are dated like y", {
                  exp(qnorm(0.975) * forecast_values(f$stdpy_transformed)))
 })
 
-test_that("the decomposition is on the original scale, adds up to y and is dated like y", {
+test_that("the decomposition is on the model's scale by default, on y's on request, and dated like y", {
   # log: taken back one column after the other (level, inputs, seasonal, irregular)
   x <- sin(seq_along(pax) / 7)
   ly <- log(pax) + 0.05 * x
@@ -92,8 +92,15 @@ test_that("the decomposition is on the original scale, adds up to y and is dated
   yy[c(30, 31)] <- NA
   ux <- c(x, rep(0, 6))
   ref <- ets(log(yy), u = ux, model = c("AA", "(w0)"), boxcox = "none", fast = FALSE)
-  f <- ets(yy, u = ux, model = c("AA", "(w0)"), boxcox = "fixed", boxcox_lambda = 0, fast = FALSE)
+  ff <- ets(yy, u = ux, model = c("AA", "(w0)"), boxcox = "fixed", boxcox_lambda = 0, fast = FALSE)
   w <- ref$comp
+  # comp and the default components(): the transformed scale, the fit on log(y)'s
+  expect_equal(ff$comp, w, tolerance = 1e-8)
+  expect_identical(components(ff), ff$comp)
+  expect_identical(components(ff, scale = "transformed"), ff$comp)
+  f <- list(comp = components(ff, scale = "original"))
+  # no transform: both scales are the same
+  expect_identical(components(ref, scale = "original"), ref$comp)
   expect_identical(colnames(f$comp), colnames(w))
   li <- w[, "level"] + w[, "input1"]
   expect_equal(f$comp[, "level"], exp(w[, "level"]), tolerance = 1e-8)
@@ -103,24 +110,34 @@ test_that("the decomposition is on the original scale, adds up to y and is dated
   obs <- !is.na(yy)
   expect_equal(which(is.na(f$comp[, "irregular"])), which(!obs))
   expect_equal(unname(rowSums(f$comp[obs, colnames(f$comp) != "slope"])), yy[obs], tolerance = 1e-10)
-  # components() of the fast fit is the same
-  expect_identical(components(ets(yy, u = ux, model = c("AA", "(w0)"), boxcox = "fixed",
-                                  boxcox_lambda = 0)), f$comp)
+  # components() of the fast fit is the same, on either scale
+  f0 <- ets(yy, u = ux, model = c("AA", "(w0)"), boxcox = "fixed", boxcox_lambda = 0)
+  expect_null(f0$comp)
+  expect_identical(components(f0, scale = "original"), f$comp)
+  expect_identical(components(f0), ff$comp)
+  expect_error(components(f0, scale = "log"))
   # another lambda: still adds up to y
   g <- ets(pax, model = "AA", boxcox = "fixed", boxcox_lambda = 0.3, h = 6, fast = FALSE)
-  expect_equal(unname(rowSums(g$comp[, colnames(g$comp) != "slope"])), pax, tolerance = 1e-8)
+  go <- components(g, scale = "original")
+  expect_equal(unname(rowSums(go[, colnames(go) != "slope"])), pax, tolerance = 1e-8)
+  expect_equal(unname(rowSums(g$comp[, colnames(g$comp) != "slope"])), boxcox(pax, 0.3), tolerance = 1e-8)
   gw <- ets(boxcox(pax, 0.3), model = "AA", h = 6, boxcox = "none", fast = FALSE)$comp
-  expect_equal(g$comp[, "level"], boxcox_inv(gw[, "level"], 0.3), tolerance = 1e-8)
+  expect_equal(go[, "level"], boxcox_inv(gw[, "level"], 0.3), tolerance = 1e-8)
 
-  # dated like y, in y's own type
+  # dated like y, in y's own type, on either scale
   yts <- ts(pax, start = c(1949, 1), frequency = 12)
   ft <- ets(yts, model = "AA", boxcox = "fixed", boxcox_lambda = 0, h = 3)
-  ct <- components(ft)
-  expect_true(stats::is.ts(ct))
-  expect_equal(stats::tsp(ct), stats::tsp(yts))
-  expect_identical(colnames(ct), c("level", "slope", "season1", "irregular"))
-  expect_equal(unname(rowSums(ct[, -2])), pax, tolerance = 1e-10)
-  expect_identical(ets(yts, model = "AA", boxcox = "fixed", boxcox_lambda = 0, h = 3, fast = FALSE)$comp, ct)
+  ft2 <- ets(yts, model = "AA", boxcox = "fixed", boxcox_lambda = 0, h = 3, fast = FALSE)
+  for (sc in c("original", "transformed")) {
+    ct <- components(ft, scale = sc)
+    expect_true(stats::is.ts(ct))
+    expect_equal(stats::tsp(ct), stats::tsp(yts))
+    expect_identical(colnames(ct), c("level", "slope", "season1", "irregular"))
+    expect_equal(unname(rowSums(ct[, -2])), if (sc == "original") pax else log(pax), tolerance = 1e-10)
+    # from a fit with comp (transformed, dated): the same
+    expect_equal(components(ft2, scale = sc), ct, tolerance = 1e-12)
+  }
+  expect_identical(ft2$comp, components(ft))
 
   months <- seq(as.Date("1949-01-01"), by = "month", length.out = length(pax))
   fd <- ets(data.frame(month = months, pax = pax), model = "AA", boxcox = "none", h = 3)
@@ -133,6 +150,22 @@ test_that("the decomposition is on the original scale, adds up to y and is dated
     cz <- components(ets(zoo::zoo(pax, months), model = "AA", boxcox = "none", h = 3))
     expect_true(inherits(cz, "zoo"))
     expect_equal(zoo::index(cz), months)
+  }
+  # original scale from a dated comp (data frame, zoo): same as recomputed
+  dfl <- data.frame(month = months, pax = pax)
+  fdl <- ets(dfl, model = "AA", boxcox = "fixed", boxcox_lambda = 0, h = 3, fast = FALSE)
+  fdl$comp <- NULL
+  cdl <- components(fdl, scale = "original")
+  expect_true(is.data.frame(cdl))
+  expect_equal(components(ets(dfl, model = "AA", boxcox = "fixed", boxcox_lambda = 0, h = 3, fast = FALSE),
+                          scale = "original"), cdl, tolerance = 1e-12)
+  expect_equal(unname(rowSums(as.matrix(cdl[c("level", "season1", "irregular")]))), pax, tolerance = 1e-10)
+  if (requireNamespace("zoo", quietly = TRUE)) {
+    fzl <- ets(zoo::zoo(pax, months), model = "AA", boxcox = "fixed", boxcox_lambda = 0, h = 3, fast = FALSE)
+    czl <- components(fzl, scale = "original")
+    expect_true(inherits(czl, "zoo"))
+    fzl$comp <- NULL
+    expect_equal(components(fzl, scale = "original"), czl, tolerance = 1e-12)
   }
   # without dates, a plain matrix
   expect_true(is.matrix(components(ets(pax, model = "AA", boxcox = "none", h = 3))) &&

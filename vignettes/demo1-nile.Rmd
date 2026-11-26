@@ -152,12 +152,13 @@ zero the moving average $1 - (1-\alpha)B$ nearly cancels the difference $1-B$.)
 So both models with outliers tell the same story: a constant mean that dropped
 once, plus noise. The random walk of the local level was the models' way of
 tracking a break they did not know about. The decomposition of the Exponential
-Smoothing fit, computed from the fit by `components()` (on the scale of the
-data and with its dates, whatever the Box-Cox transform), shows the level, now
-constant, plus the outlier effects, against the data:
+Smoothing fit, computed from the fit by `components()` (with the data's
+dates; `scale = "original"` takes it from the Box-Cox scale the model was
+fitted on back to the scale of the data), shows the level, now constant, plus
+the outlier effects, against the data:
 
 ```{r ets-outliers-comp}
-comp <- components(mETSo)
+comp <- components(mETSo, scale = "original")
 ```
 
 ```{r ets-outliers-plot, echo = FALSE}

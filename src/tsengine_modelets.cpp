@@ -96,8 +96,13 @@ Rcpp::List tsengine_modelETS_cpp(Rcpp::NumericVector y,
                                  std::vector<double> cycles,
                                  std::vector<double> harmonicsOf,
                                  bool exactCriteria,
-                                 double minAbsTStat) {
+                                 double minAbsTStat,
+                                 std::string identMethod,
+                                 bool estimateInitial,
+                                 bool forecastVarianceDf) {
   tf::ModelETSOptions opts;
+  opts.estimateInitial = estimateInitial;
+  opts.forecastVarianceDf = forecastVarianceDf;
   if (u.isNotNull()) opts.u = Rcpp::as<arma::mat>(u);
   opts.model = model;
   opts.seasonalPeriods = seasonalPeriods;
@@ -125,6 +130,7 @@ Rcpp::List tsengine_modelETS_cpp(Rcpp::NumericVector y,
   opts.harmonicsOf = harmonicsOf;
   opts.exactCriteria = exactCriteria;
   opts.minAbsTStat = minAbsTStat;
+  opts.identMethod = identMethod;
 
   tf::ETSResult r = tf::modelETS(Rcpp::as<arma::vec>(y), opts);
   return etsResultToList(r);
@@ -181,8 +187,15 @@ Rcpp::List tsengine_modelETSauto_cpp(Rcpp::NumericVector y,
                                      int armaMaxOrder,
                                      std::vector<double> cycles,
                                      std::vector<double> harmonicsOf,
-                                     double minAbsTStat) {
+                                     double minAbsTStat,
+                                     std::string identMethod,
+                                     bool dampedTrendOnLog,
+                                     bool estimateInitial,
+                                 bool forecastVarianceDf) {
   tf::AutoETSOptions opts;
+  opts.dampedTrendOnLog = dampedTrendOnLog;
+  opts.estimateInitial = estimateInitial;
+  opts.forecastVarianceDf = forecastVarianceDf;
   opts.cycles = cycles;
   opts.harmonicsOf = harmonicsOf;
   if (u.isNotNull()) opts.u = Rcpp::as<arma::mat>(u);
@@ -203,6 +216,7 @@ Rcpp::List tsengine_modelETSauto_cpp(Rcpp::NumericVector y,
   opts.armaAuto = armaAuto;
   opts.armaMaxOrder = armaMaxOrder;
   opts.minAbsTStat = minAbsTStat;
+  opts.identMethod = identMethod;
 
   tf::AutoETSResult res = tf::modelETSauto(Rcpp::as<arma::vec>(y), opts);
 

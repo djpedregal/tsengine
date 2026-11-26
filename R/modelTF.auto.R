@@ -6,7 +6,12 @@
 # Returns a "tsengine_auto" list: noise_orders, include_mean, fit, tried,
 # boxcox_applied, boxcox_lambda, unit_roots_differenced (TRUE when a
 # near-unit AR root of the searched model was turned into a difference and
-# the model refit; noise_orders/fit are then that model). Not exported.
+# the model refit; noise_orders/fit are then that model). seasonal_d: the
+# seasonal differences decided by the caller, one per seasonal period,
+# instead of seasonal_test; empty (the default): seasonal_test decides.
+# seasonal_test, exact_search_max_n, exact_search_max_period: see tf().
+# forecast_variance_df: tf()'s forecast_variance = "df", the final fit's. Not
+# exported.
 model_tf_auto <- function(y,
                           seasonal_periods = integer(0),
                           u = NULL,
@@ -18,8 +23,10 @@ model_tf_auto <- function(y,
                           min_seasonal_q = NULL, max_seasonal_q = NULL,
                           min_d = 0, max_d = 2,
                           min_seasonal_d = NULL, max_seasonal_d = NULL,
+                          seasonal_d = integer(0),
                           max_order = 5,
                           allow_mean = TRUE,
+                          allow_drift = FALSE,
                           kpss_critical05 = 0.463,
                           seasonal_diff_threshold = 0.8,
                           boxcox = c("none", "fixed", "auto", "loglevel"),
@@ -31,7 +38,14 @@ model_tf_auto <- function(y,
                           min_abs_tstat = 1.5,
                           h = 12,
                           identification_method = c("ML", "HR"),
-                          method = c("EML", "CML")) {
+                          method = c("EML", "CML"),
+                          exact_search_max_n = 100,
+                          exact_search_max_period = 12,
+                          seasonal_test = c("seas", "ar"),
+                          forecast_variance_df = TRUE) {
+  # Inf = no limit
+  limit_int <- function(x) if (is.infinite(x)) .Machine$integer.max else as.integer(x)
+  seasonal_test <- match.arg(seasonal_test)
   boxcox <- match.arg(boxcox)
   identification_method <- match.arg(identification_method)
   optimizer <- match.arg(optimizer)
@@ -74,15 +88,19 @@ model_tf_auto <- function(y,
     min_seasonal_q, max_seasonal_q,
     as.integer(min_d), as.integer(max_d),
     min_seasonal_d, max_seasonal_d,
+    as.integer(seasonal_d),
     as.integer(max_order),
     isTRUE(allow_mean),
+    isTRUE(allow_drift),
     as.numeric(kpss_critical05),
     as.numeric(seasonal_diff_threshold),
     boxcox,
     as.numeric(boxcox_lambda),
     as.numeric(boxcox_search_lower), as.numeric(boxcox_search_upper),
     optimizer, info_criterion, as.numeric(min_abs_tstat),
-    if (is.null(h)) 0L else as.integer(h)[1], identification_method, method)
+    if (is.null(h)) 0L else as.integer(h)[1], identification_method, method,
+    limit_int(exact_search_max_n), limit_int(exact_search_max_period), seasonal_test,
+    isTRUE(forecast_variance_df))
 
   res <- snake_names(res)
   res$noise_orders <- as.vector(res$noise_orders)

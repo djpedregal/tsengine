@@ -15,7 +15,15 @@
 # Box-Cox period; the candidates are then fitted by EML and compared by the
 # exact likelihood's criteria), with the cycles given in cycles (harmonics
 # of those periods) or, cycles NULL, selected among their harmonics (with
-# the trigonometric type of the best of NN/AN/DN's trend). ets() calls it
+# the trigonometric type of the best of NN/AN/DN's trend). ident_method:
+# how the candidates are fitted and compared, "CML" (conditional ML and
+# criteria) or "EML" (exact ML and the exact likelihood's criteria), both
+# on the common sample; always exact in trigonometric mode; also arma_auto's
+# (see model_ets()). damped_trend_on_log: on the log scale (Box-Cox with
+# lambda exactly 0) the undamped-trend types AN/AA/AT are left out of the
+# candidates (see ?ets). estimate_initial: ets()'s cml_initial =
+# "estimate", for every candidate and the final fit. forecast_variance_df:
+# ets()'s forecast_variance = "df", the final fit's. method: the final fit only. ets() calls it
 # when no ES type is given; the arguments are documented in ?ets. Returns a
 # "tsengine_ets_auto" list: best_code, fit, tried, boxcox_applied,
 # boxcox_lambda, seasonal_periods (the periods actually used: sorted, those
@@ -40,7 +48,12 @@ model_ets_auto <- function(y,
                            arma_max = -1L,
                            cycles = NULL,
                            harmonics_of = NULL,
-                           min_abs_tstat = 1.5) {
+                           min_abs_tstat = 1.5,
+                           ident_method = c("CML", "EML"),
+                           damped_trend_on_log = TRUE,
+                           estimate_initial = FALSE,
+                           forecast_variance_df = TRUE) {
+  ident_method <- match.arg(ident_method)
   cycles <- if (is.null(cycles)) numeric(0) else as.numeric(cycles)
   harmonics_of <- if (is.null(harmonics_of)) numeric(0) else as.numeric(harmonics_of)
   method <- match.arg(method)
@@ -63,7 +76,8 @@ model_ets_auto <- function(y,
     as.numeric(boxcox_search_lower), as.numeric(boxcox_search_upper),
     as.integer(h), u, as.character(input_models), bounds, isTRUE(components),
     as.integer(arma[1]), as.integer(arma[2]), isTRUE(arma_auto), as.integer(arma_max), cycles,
-    harmonics_of, as.numeric(min_abs_tstat))
+    harmonics_of, as.numeric(min_abs_tstat), ident_method, isTRUE(damped_trend_on_log),
+    isTRUE(estimate_initial), isTRUE(forecast_variance_df))
 
   res <- snake_names(res)
   res$fit <- new_tsengine_ets(res$fit)

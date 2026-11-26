@@ -175,6 +175,32 @@ noise_differences <- function(noise) {
   sum(!is.na(vapply(sides$den, diff_of, integer(1))))
 }
 
+# Internal: the C++ STL decomposition (stl.h; Cleveland et al. 1990) of y
+# with one seasonal period. Windows/degrees/jumps as stats::stl(); NULL
+# windows and jumps take their defaults (trend nextodd(ceiling(1.5 * period
+# / (1 - 1.5 / s_window))), low-pass nextodd(period), jumps ceiling(window /
+# 10)); inner/outer NULL: 2/0, or 1/15 when robust. y needs more than two
+# periods and no missing values. Returns a list: seasonal, trend,
+# remainder, weights (robustness weights; all 1 without outer passes).
+stl_decompose <- function(y, period, s_window = 11, s_degree = 0, t_window = NULL, t_degree = 1,
+                          l_window = NULL, l_degree = t_degree, s_jump = NULL, t_jump = NULL,
+                          l_jump = NULL, robust = FALSE, inner = NULL, outer = NULL) {
+  int_or <- function(x, default) if (is.null(x)) as.integer(default) else as.integer(x)
+  tsengine_stl_cpp(as.numeric(y), as.integer(period), as.integer(s_window), as.integer(s_degree),
+                   int_or(t_window, 0L), as.integer(t_degree), int_or(l_window, 0L), as.integer(l_degree),
+                   int_or(s_jump, 0L), int_or(t_jump, 0L), int_or(l_jump, 0L), isTRUE(robust),
+                   int_or(inner, 0L), int_or(outer, -1L))
+}
+
+# Internal: tf(seasonal_test = "seas")'s seasonal strength (C++
+# tf::seasonalStrength()): max(0, min(1, 1 - Var(R)/Var(S + R))) of
+# stl_decompose(y, period, s_window); 0 with at most two periods or a
+# constant series; gaps filled linearly first. One seasonal difference when
+# it exceeds 0.64.
+seasonal_strength <- function(y, period, s_window = 11) {
+  tsengine_seasonalStrength_cpp(as.numeric(y), as.integer(period), as.integer(s_window))
+}
+
 # tf(constant = TRUE): the regressor that puts a constant into the
 # differenced model, for a model with k differences -- a column of ones (a
 # mean) when k = 0, the time index (a drift: it differences to a constant)

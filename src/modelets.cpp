@@ -2305,6 +2305,8 @@ ETSResult modelETS(const vec &y, const ModelETSOptions &opts) {
   tfOpts.nofs = opts.nofs;
   tfOpts.method = opts.method;
   tfOpts.outlier = opts.outlier;
+  tfOpts.estimateInitial = opts.estimateInitial;
+  tfOpts.forecastVarianceDf = opts.forecastVarianceDf;
   // The reduced-form estimation is always seeded from a per-type
   // starting point (esInitialPar0, never modelTF0's generic -0.1
   // default) -- necessary, not cosmetic: the reduced-form likelihood
@@ -2499,6 +2501,7 @@ ETSResult modelETS(const vec &y, const ModelETSOptions &opts) {
   result.HQC = tfRes.HQC;
   result.obj = tfRes.obj;
   result.infoN = tfRes.infoN;
+  result.initialParams = tfRes.initialParams;
   result.innovations = tfRes.innovations;
   result.convergenceFlag = tfRes.convergenceFlag;
   result.convergence = tfRes.convergence;
@@ -2550,6 +2553,9 @@ ETSResult modelETSArmaAuto(const vec &y, const ModelETSOptions &opts) {
     throw std::invalid_argument("modelETS: par0 can't be given with automatic ARMA identification");
   if (opts.method == "NONE")
     throw std::invalid_argument("modelETS: automatic ARMA identification needs an estimation method (EML or CML)");
+  if (opts.identMethod != "CML" && opts.identMethod != "EML")
+    throw std::invalid_argument("modelETS: identMethod must be \"CML\" or \"EML\"");
+  const bool identExact = opts.identMethod == "EML";
 
   std::vector<std::string> modelStrings = resolveModelInput(opts.model);
   if (modelStrings.empty())
@@ -2573,12 +2579,14 @@ ETSResult modelETSArmaAuto(const vec &y, const ModelETSOptions &opts) {
   base.armaAuto = false;
   base.armaP = base.armaQ = 0;
 
-  // Candidates: CML, no outliers, nothing reported (as modelETSauto's).
+  // Candidates: identMethod (CML by default; EML with the exact likelihood's
+  // criteria), no outliers, nothing reported (as modelETSauto's).
   auto candidateOpts = [&](int p, int q) {
     ModelETSOptions c = base;
     c.armaP = p;
     c.armaQ = q;
-    c.method = "CML";
+    c.method = opts.identMethod;
+    if (identExact) c.exactCriteria = true;
     c.outlier = {0};
     c.components = false;
     c.report = false;
@@ -2588,8 +2596,11 @@ ETSResult modelETSArmaAuto(const vec &y, const ModelETSOptions &opts) {
   ETSResult white = modelETS(y, candidateOpts(0, 0));
 
   // Hannan-Rissanen on the white-noise fit's residuals (the last infoN, its
-  // own residual count; any non-finite one taken as 0).
-  vec e = white.e.tail(std::min<arma::uword>(white.e.n_elem, (arma::uword)std::max(0.0, white.infoN)));
+  // own residual count; any non-finite one taken as 0): the conditional
+  // residuals with identMethod CML, the exact likelihood's standardized
+  // prediction errors with EML (their infoN counts every one of them).
+  const vec &eFit = identExact ? white.innovations : white.e;
+  vec e = eFit.tail(std::min<arma::uword>(eFit.n_elem, (arma::uword)std::max(0.0, white.infoN)));
   e.transform([](double v) { return std::isfinite(v) ? v : 0.0; });
   // The whole grid by hannanRissanenGrid() (one long AR, shared cross
   // products, one common sample): with 22 x 22 orders on hourly data, 529
@@ -2665,7 +2676,7 @@ ETSResult modelETSArmaAuto(const vec &y, const ModelETSOptions &opts) {
         ro.infoCriterionRefN = (int)commonN;
         ETSResult r = modelETS(y, ro);
         penalizeCriteria(r.AIC, r.AICc, r.SBC, r.HQC, r.infoN,
-                         (int)fit.par.n_elem + (isTrigEtsType(type) ? cycleStateCount(opts.cycles) : 0));
+                         (int)fit.par.n_elem + (isTrigEtsType(type) ? cycleStateCount(opts.cycles) : 0) + r.initialParams);
         return criterionValue(r, opts.armaCriterion);
       };
       scoreWhite = rescore(white, 0, 0);
@@ -3231,7 +3242,7 @@ ETSResult modelETSCyclesAuto(const vec &y, const ModelETSOptions &opts) {
         ro.exactCriteria = true;
         ro.infoCriterionRefN = (int)fit.infoN;
         ETSResult r = modelETS(y, ro);
-        penalizeCriteria(r.AIC, r.AICc, r.SBC, r.HQC, r.infoN, (int)keptPar.n_elem + cycleStateCount(kept));
+        penalizeCriteria(r.AIC, r.AICc, r.SBC, r.HQC, r.infoN, (int)keptPar.n_elem + cycleStateCount(kept) + r.initialParams);
         accept = score < criterionValue(r, crit);
       } catch (...) {
         accept = false;
@@ -3287,6 +3298,11 @@ AutoETSResult modelETSauto(const vec &y, const AutoETSOptions &opts) {
   // longest period of harmonicsOf) only for Box-Cox.
   std::vector<double> cycles = opts.cycles; // with the selection, set once selected
   const bool trigMode = !opts.harmonicsOf.empty();
+  if (opts.identMethod != "CML" && opts.identMethod != "EML")
+    throw std::invalid_argument("modelETSauto: identMethod must be \"CML\" or \"EML\"");
+  // Candidates fitted by exact ML and compared by the exact likelihood's
+  // criteria: identMethod EML, and always in trigonometric mode.
+  const bool exactCands = trigMode || opts.identMethod == "EML";
   const bool selectCyclesMode = trigMode && cycles.empty();
   if (!cycles.empty() && !trigMode)
     throw std::invalid_argument("modelETSauto: cycles need the periods of their seasonalities (harmonicsOf)");
@@ -3325,6 +3341,11 @@ AutoETSResult modelETSauto(const vec &y, const AutoETSOptions &opts) {
   std::vector<ETSType> types = trigMode ? std::vector<ETSType>{ETSType::NN, ETSType::AN, ETSType::DN, ETSType::NT,
                                                                ETSType::AT, ETSType::DT}
                                         : applicableTypes(seasonalPeriods);
+  // AutoETSOptions::dampedTrendOnLog: no undamped additive trend on logs.
+  if (opts.dampedTrendOnLog && boxcoxApplied && lambda == 0.0)
+    types.erase(std::remove_if(types.begin(), types.end(),
+                               [](ETSType t) { return t == ETSType::AN || t == ETSType::AA || t == ETSType::AT; }),
+                types.end());
 
   // Fixed TF inputs (AutoETSOptions::u/inputModels): the same components
   // are appended after the ES code in every candidate and the final refit.
@@ -3359,11 +3380,10 @@ AutoETSResult modelETSauto(const vec &y, const AutoETSOptions &opts) {
       eopts.cycles = cycles;
       eopts.harmonicsOf = opts.harmonicsOf;
     }
-    // Always CML here, regardless of opts.method (used only by the final
-    // refit below) -- see the Pass 1/Pass 2 comment above for why this is
-    // required for the cross-type comparison to be valid, not just a speed
-    // choice (mirrors modelTFauto's own stepwise search, which is likewise
-    // always CML regardless of any final-fit method setting).
+    // By identMethod (CML by default), never opts.method (used only by the
+    // final refit below) -- see the Pass 1/Pass 2 comment below for why
+    // either likelihood gives a valid cross-type comparison on the common
+    // sample.
     // (A trigonometric candidate whose conditional fit the guard below
     // rejects is refitted by exact ML, and in trigonometric mode every
     // candidate is fitted by exact ML: see fitOne.)
@@ -3371,7 +3391,7 @@ AutoETSResult modelETSauto(const vec &y, const AutoETSOptions &opts) {
     eopts.outlier = {0};
     eopts.optimizer = opts.optimizer;
     eopts.infoCriterionRefN = refN;
-    eopts.exactCriteria = trigMode; // trigonometric mode: exact criteria (EML fits, and their re-scoring)
+    eopts.exactCriteria = exactCands; // exact criteria (EML fits, and their re-scoring)
     eopts.bounds = opts.bounds;
     eopts.armaP = opts.armaP;
     eopts.armaQ = opts.armaQ;
@@ -3379,12 +3399,14 @@ AutoETSResult modelETSauto(const vec &y, const AutoETSOptions &opts) {
     eopts.components = false; // candidates are only scored
     eopts.report = false;     // (their own unit-root check is below)
     eopts.covariance = false; // standard errors never read
+    eopts.estimateInitial = opts.estimateInitial;
     try {
       ETSResult res = modelETS(yWork, eopts);
-      // (a trigonometric type's cycles' initial states counted too, as its fits count them)
+      // (a trigonometric type's cycles' initial states counted too, as its
+      // fits count them; and the estimated initial conditions, likewise)
       if (rescore)
         penalizeCriteria(res.AIC, res.AICc, res.SBC, res.HQC, res.infoN,
-                         (int)par.n_elem + (isTrigEtsType(type) ? cycleStateCount(cycles) : 0));
+                         (int)par.n_elem + (isTrigEtsType(type) ? cycleStateCount(cycles) : 0) + res.initialParams);
       // Reject a candidate whose fitted noise component is near-unit-root /
       // non-invertible -- the same guard modelTFauto's own stepwise search
       // applies (autoarima.cpp's evaluateCandidate(), via checkUnitRoots()).
@@ -3446,8 +3468,33 @@ AutoETSResult modelETSauto(const vec &y, const AutoETSOptions &opts) {
             {withArmaErrors(naturalReducedFormFor(type, seasonalPeriods, cycles, opts.harmonicsOf), opts.armaP,
                             opts.armaQ, false)});
         auto [numFlag, denFlag] = checkUnitRoots(spec.components[0], res.par, lagScale, threshold);
-        reject = numFlag || denFlag;
+        // A seasonal type fitted by exact ML (identMethod EML) keeps a
+        // numerator on the circle: the exact likelihood estimates the
+        // initial seasonal states, and with a stable seasonal pattern its
+        // optimum is the seasonal parameter at its lower bound (a fixed
+        // pattern), where the reduced-form MA tends to
+        // (1 + B + ... + B^(m-1))(1 - (1 - level)B), with m - 1 roots on the
+        // circle (|z|^m = 1 - 5e-7 at level 0.89, m = 24). That is the
+        // estimate the final refit accepts, not the degenerate CML
+        // configuration above; rejecting it left only NN/DN, and on logs a
+        // damped trend extrapolating the hourly ramp (hourly demand: forecasts
+        // and bounds exploding). Only the denominator (damping, ARMA errors'
+        // AR) is checked for them.
+        const bool exactSeasonal = std::string(fitMethod) == "EML" && isSeasonalEtsType(type);
+        reject = (numFlag && !exactSeasonal) || denFlag;
       }
+      // AA with its slope on the upper edge of the usual box (slope = level,
+      // the slope taking each innovation in full): the trend then follows
+      // every within-period ramp and, undamped, extrapolates it over the
+      // horizon. Seen on smooth hourly profiles (m = 24, h = 48), where it
+      // won the selection by far (AICc -7.33 against -6.40 for NA) and its
+      // forecasts went from 15 to 594 in two days on a series between 14
+      // and 29; its seasonal or damped alternatives compete instead. AN is
+      // not affected (on short yearly series the same rule helped on some
+      // collections and hurt on others).
+      if (!reject && type == ETSType::AA && opts.bounds == ETSBounds::Usual && res.par.n_elem >= 2 &&
+          res.par(0) > 0 && res.par(1) / res.par(0) >= 1.0 - 2.0 * kEsBoundEps)
+        reject = true;
       if (reject) {
         c.ok = false;
         return c;
@@ -3476,8 +3523,10 @@ AutoETSResult modelETSauto(const vec &y, const AutoETSOptions &opts) {
   // exact likelihood's criteria (AutoETSOptions::cycles): the conditional
   // criteria of the trigonometric fits on the invertibility boundary were
   // dominated by the zero-presample transients (hourly demand: DN won).
+  // With identMethod EML every candidate is fitted by EML and scored by the
+  // exact criteria likewise.
   auto fitOne = [&](ETSType type, int refN, const vec &par, bool rescore) -> AutoETSCandidate {
-    if (trigMode) return fitOneBy(type, refN, par, rescore, "EML");
+    if (exactCands) return fitOneBy(type, refN, par, rescore, "EML");
     AutoETSCandidate c = fitOneBy(type, refN, par, rescore, "CML");
     if (!rescore && !c.ok && isTrigEtsType(type)) c = fitOneBy(type, refN, par, rescore, "EML");
     return c;
@@ -3501,11 +3550,12 @@ AutoETSResult modelETSauto(const vec &y, const AutoETSOptions &opts) {
   // the reduced-form strings above -- so these scores
   // aren't yet comparable to each other).
   //
-  // Both this pass and Pass 2 below fit via CML (fitOne hardcodes it; the
-  // exception, a trigonometric candidate whose CML fit is rejected, is
-  // refitted by EML but still scored by the CML residuals' criteria),
-  // never the per-call opts.method -- not just for speed, but because CML
-  // is what makes the cross-type comparison valid in the first place. A
+  // Both this pass and Pass 2 below fit by AutoETSOptions::identMethod, CML
+  // by default (the exception, a trigonometric candidate whose CML fit is
+  // rejected, is refitted by EML but still scored by the CML residuals'
+  // criteria), never the per-call opts.method -- not just for speed, but
+  // because either likelihood's terms make the cross-type comparison valid
+  // on a common window, which opts.method's choice need not. A
   // one-step-ahead CML residual at time t, Delta^d y_t - its prediction,
   // is computed by conditioning on the *actual* observed y_{t-1},...,y_{t-d}
   // -- and since Delta^d y_t is an affine function of y_t with coefficient
@@ -3524,11 +3574,10 @@ AutoETSResult modelETSauto(const vec &y, const AutoETSOptions &opts) {
   // same property: the differenced series' exact prediction error at t is
   // y_t's given all of y's past (unit Jacobian, the diffuse likelihood), so
   // on a common trailing window they compare the same random variables
-  // too, without the conditional residuals' zero-presample transients; the
-  // trigonometric mode uses them. Otherwise CML, mirroring modelTFauto's
-  // own stepwise search, which is likewise always CML regardless of any
-  // final-fit method setting (see autoarima.h's OptimizerMethod/HR comment
-  // and autoarima.cpp). opts.method (default "EML") still governs only the
+  // too, without the conditional residuals' zero-presample transients;
+  // identMethod EML and the trigonometric mode use them. Otherwise CML, as
+  // modelTFauto's conditional search (its exact search is the counterpart
+  // of identMethod EML). opts.method (default "EML") still governs only the
   // final refit of the winning type below, same as modelTFauto's own final
   // refit is EML regardless of how its search scored candidates.
   //
@@ -3550,7 +3599,9 @@ AutoETSResult modelETSauto(const vec &y, const AutoETSOptions &opts) {
   ETSType selType = ETSType::NT; // the type the cycles were selected with,
   vec selPar;                    // and its fit (the start of that candidate)
   if (selectCyclesMode) {
-    for (ETSType t : {ETSType::NN, ETSType::AN, ETSType::DN}) tried.push_back(fitOne(t, 0, vec(), false));
+    // (NN/AN/DN in that order, without AN under AutoETSOptions::dampedTrendOnLog)
+    for (ETSType t : types)
+      if (!isTrigEtsType(t)) tried.push_back(fitOne(t, 0, vec(), false));
     std::vector<AutoETSCandidate> trends = tried;
     rescoreCommon(trends);
     const AutoETSCandidate *bestTrend = nullptr;
@@ -3568,6 +3619,7 @@ AutoETSResult modelETSauto(const vec &y, const AutoETSOptions &opts) {
     so.armaP = opts.armaP;
     so.armaQ = opts.armaQ;
     so.armaCriterion = opts.infoCriterion;
+    so.estimateInitial = opts.estimateInitial;
     so.components = false;
     so.report = false;
     so.covariance = false;
@@ -3642,6 +3694,9 @@ AutoETSResult modelETSauto(const vec &y, const AutoETSOptions &opts) {
   finalOpts.armaP = opts.armaP;
   finalOpts.armaQ = opts.armaQ;
   finalOpts.armaAuto = opts.armaAuto;
+  finalOpts.identMethod = opts.identMethod;
+  finalOpts.estimateInitial = opts.estimateInitial;
+  finalOpts.forecastVarianceDf = opts.forecastVarianceDf;
   finalOpts.minAbsTStat = opts.minAbsTStat;
   finalOpts.armaCriterion = opts.infoCriterion;
   // the default largest order from the series' periods, also when the

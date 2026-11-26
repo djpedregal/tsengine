@@ -116,7 +116,29 @@
 #'   more in \code{seasonal_periods}, or two or more seasonal factors in a
 #'   \code{model} given as orders), which are estimated by \code{"CML"};
 #'   pass \code{method = "EML"} to estimate those by exact maximum
-#'   likelihood.
+#'   likelihood. In automatic mode \code{method} estimates only the
+#'   identified model; the search itself is estimated by
+#'   \code{method_ident}.
+#' @param cml_initial How the conditional likelihood starts (\code{method}
+#'   \code{"CML"} and the conditional stage of \code{"EML"}): \code{"zero"}
+#'   (the default), the values before the sample at zero and the first
+#'   observations lost to the differences; \code{"estimate"}, those values
+#'   estimated by least squares, concentrated out, over the whole sample, and
+#'   counted as parameters by the criteria (Box and Jenkins' unconditional
+#'   sum of squares, in closed form). With automatic identification only the
+#'   final estimation; the search keeps the zero start. Not with outlier
+#'   detection.
+#' @param forecast_variance The innovation variance behind the forecast
+#'   standard deviations (\code{stdpy}) and intervals: \code{"df"} (the
+#'   default) with the degrees-of-freedom correction
+#'   \eqn{\sigma^2 n/(n - k)}, \eqn{n} the residuals or innovations it
+#'   averages over and \eqn{k} the estimated parameters (those at a bound
+#'   included, as in the criteria), plus the initial conditions estimated
+#'   with \code{cml_initial = "estimate"} in a conditional fit;
+#'   \code{"ml"}, the maximum-likelihood variance without it,
+#'   which ignores that the parameters were fitted on the same sample and
+#'   gives intervals too narrow in short series. Only the forecast variance
+#'   changes: estimates, criteria, residuals and point forecasts do not.
 #' @param outlier Vector controlling automatic outlier detection,
 #'   1 to 7 elements, padded with the defaults \code{c(0, 1, 1, 1, 1, 0.7,
 #'   3)}: \code{outlier[1]} is the detection threshold for the t-tests:
@@ -203,10 +225,31 @@
 #'   \code{p + q + sum(P) + sum(Q)}. Default \code{5}.
 #' @param allow_mean Automatic identification: consider a constant when no
 #'   differencing is applied. Default \code{TRUE}.
+#' @param allow_drift Automatic identification: consider a drift (a linear
+#'   trend, the time index \code{1, 2, ...}, which differences to a constant)
+#'   when the model has one difference (\code{d = 1} or one seasonal
+#'   difference), kept if it lowers the information criterion. Default
+#'   \code{TRUE}.
+#'   Only the default identification (Hyndman-Khandakar) without outlier
+#'   detection searches it; with outliers or \code{constant = FALSE} there is
+#'   none.
 #' @param kpss_critical05 Automatic identification: KPSS 5\% critical value
 #'   used to choose \code{d}. Default \code{0.463}.
 #' @param seasonal_diff_threshold Automatic identification: threshold of the
-#'   seasonal-differencing heuristic. Default \code{0.8}.
+#'   seasonal-differencing heuristic (\code{seasonal_test = "ar"}). Default
+#'   \code{0.8}.
+#' @param seasonal_test Automatic identification: how the number of seasonal
+#'   differences is chosen. \code{"seas"} (the default): one when the
+#'   seasonal strength (Wang, Smith and Hyndman 2006) of an STL
+#'   decomposition (Cleveland et al. 1990; seasonal window 11, computed in
+#'   the package's own C++ code, on the Box-Cox scale),
+#'   \eqn{\max(0, 1 - Var(R)/Var(R + S))}, exceeds 0.64, none with
+#'   \eqn{n \le 2m} or a constant series.
+#'   \code{"ar"}: the AR(s)-coefficient heuristic with threshold
+#'   \code{seasonal_diff_threshold}. \code{"seas"} applies to the default
+#'   identification (Hyndman-Khandakar) without outlier detection and one
+#'   seasonal period; otherwise \code{"ar"} is used. Either way the unit-root
+#'   conversion after the search can still add a difference.
 #' @param robust_max_rounds Outlier-robust identification only (automatic
 #'   mode with outlier detection and no \code{u}): maximum number of robustify/identify/re-detect rounds (round
 #'   0, the initial airline-model robustify step, is always run; this caps
@@ -240,23 +283,27 @@
 #'   median (\code{FALSE}, the default: the plain inverse transform of the
 #'   transformed-scale forecast). The mean is exact for the log and a
 #'   second-order approximation for other lambdas. Ignored without Box-Cox.
-#' @param fast Fast mode (the default): for when the identified model and its
-#'   forecasts are what is wanted. Each candidate of the automatic search is
-#'   then scored by the Hannan-Rissanen method (linear least squares) instead
-#'   of a full maximum-likelihood fit, unless \code{hk_method} says otherwise.
-#'   The final estimation of the identified model is always by \code{method}.
-#' @param hk_method Automatic identification: how each candidate
-#'   of the search is scored, \code{"HR"} (Hannan-Rissanen) or \code{"ML"}
-#'   (conditional maximum likelihood). \code{NULL} (the default):
-#'   \code{"HR"} with \code{fast = TRUE}, \code{"ML"} otherwise, and always
-#'   \code{"ML"} when an input has a denominator or a hand-written model
-#'   (which Hannan-Rissanen can't take). Either way the candidates are
-#'   finally compared by their likelihood on a common sample size and the
-#'   winner is estimated by \code{method}.
+#' @param fast Kept for compatibility with \code{\link{ets}}; \code{tf()}
+#'   doesn't use it (see \code{method_ident}).
+#' @param method_ident Automatic identification: how each candidate of the
+#'   search is estimated and scored. \code{"HR"} (the default):
+#'   Hannan-Rissanen, linear least squares (the fastest; it tends to choose
+#'   smaller models). \code{"CML"}: conditional maximum likelihood (each
+#'   candidate loses its first observations, and they are compared on their
+#'   common sample). \code{"EML"}: exact maximum likelihood (every
+#'   observation, \eqn{\sigma^2} counted as a parameter in the criteria;
+#'   the slowest, especially with long seasonal periods such as 24, 52 or
+#'   168). Either way the candidates are finally compared on a common
+#'   sample size, and the identified model is then estimated by
+#'   \code{method}. Also used by every identification round of the
+#'   outlier-robust identification. Hannan-Rissanen can't take an input
+#'   with a denominator or a hand-written model: with such inputs the
+#'   default is \code{"CML"}, and \code{"HR"} is an error.
 #' @param constant Constant term. \code{NULL} (the default): with a given
 #'   model none (add one as an input if wanted); in automatic mode the
-#'   identification decides (see \code{allow_mean}). \code{FALSE}: never
-#'   (\code{allow_mean = FALSE}). \code{TRUE}: always -- a mean when the
+#'   identification decides (see \code{allow_mean} and \code{allow_drift}).
+#'   \code{FALSE}: never (\code{allow_mean = allow_drift = FALSE}).
+#'   \code{TRUE}: always -- a mean when the
 #'   model has no differences, a drift (a linear trend, entered as the time
 #'   index \code{1, 2, ...}, which differences to a constant) when it has
 #'   one (\code{d = 1} or one seasonal difference); a given model with more
@@ -287,7 +334,11 @@
 #'       on the original scale of \code{y}. With a Box-Cox transform
 #'       \code{py} is the median (or the mean, see \code{biasadj}) and
 #'       \code{stdpy} the standard deviation of the forecast distribution
-#'       (exact for the log, delta method otherwise). All the forecast
+#'       (exact for the log, delta method otherwise). The innovation variance
+#'       behind \code{stdpy} is the exact likelihood's (the mean square of
+#'       \code{residuals}) for an exact fit (\code{method = "EML"}), and the
+#'       conditional residuals' otherwise, with the degrees-of-freedom
+#'       correction of \code{forecast_variance = "df"}. All the forecast
 #'       components (\code{py}, \code{stdpy}, \code{lower}, \code{upper},
 #'       \code{py_transformed}, \code{stdpy_transformed}) are dated like
 #'       \code{y}: when \code{y} has dates they are series of the same type
@@ -374,6 +425,9 @@
 #' @export
 tf <- function(y, u = NULL, model = NULL, h = default_horizon(seasonal_periods),
                method = c("EML", "CML", "NONE"),
+               method_ident = c("HR", "CML", "EML"),
+               cml_initial = c("zero", "estimate"),
+               forecast_variance = c("df", "ml"),
                outlier = 0,
                par0 = NULL,
                optimizer = c("trustregion", "armijo", "fletcher"),
@@ -391,19 +445,28 @@ tf <- function(y, u = NULL, model = NULL, h = default_horizon(seasonal_periods),
                min_seasonal_d = NULL, max_seasonal_d = NULL,
                max_order = 5,
                allow_mean = TRUE,
+               allow_drift = TRUE,
                kpss_critical05 = 0.463,
                seasonal_diff_threshold = 0.8,
+               seasonal_test = c("seas", "ar"),
                robust_max_rounds = 2,
                lower = NULL, upper = NULL,
                level = c(80, 95), biasadj = FALSE,
-               fast = TRUE, hk_method = NULL, constant = NULL) {
+               fast = TRUE, constant = NULL) {
   method_default <- missing(method)
   method <- match.arg(method)
+  method_ident_default <- missing(method_ident)
+  method_ident <- match.arg(method_ident)
+  cml_initial <- match.arg(cml_initial)
+  estimate_initial <- identical(cml_initial, "estimate")
+  forecast_variance <- match.arg(forecast_variance)
+  variance_df <- identical(forecast_variance, "df")
   optimizer <- match.arg(optimizer)
   identification <- identification_option()
   gm <- gm_options()
   info_criterion <- match.arg(info_criterion)
   boxcox <- match.arg(boxcox)
+  seasonal_test <- match.arg(seasonal_test)
 
   ys <- as_output_series(y)
   if (is.null(seasonal_periods)) {
@@ -422,7 +485,7 @@ tf <- function(y, u = NULL, model = NULL, h = default_horizon(seasonal_periods),
   if (!is.null(constant) && !isTRUE(constant) && !isFALSE(constant)) {
     stop("constant must be NULL, TRUE or FALSE")
   }
-  if (isFALSE(constant)) allow_mean <- FALSE
+  if (isFALSE(constant)) allow_mean <- allow_drift <- FALSE
   # with inputs, a count horizon holds them at their last value
   if (!is.null(u) && !is.null(h) && !is.matrix(h)) {
     h <- matrix(u[nrow(u), ], as.integer(h)[1], nu, byrow = TRUE)
@@ -469,7 +532,8 @@ tf <- function(y, u = NULL, model = NULL, h = default_horizon(seasonal_periods),
                                     boxcox_search_lower, boxcox_search_upper, optimizer)
     yw <- if (is.na(lambda)) y else boxcox(y, lambda)
     fit <- model_tf(yw, u = u, model = model, h = h, method = method, outlier = outlier,
-                   par0 = par0, optimizer = optimizer, lower = lower, upper = upper)
+                   par0 = par0, optimizer = optimizer, lower = lower, upper = upper,
+                   estimate_initial = estimate_initial, forecast_variance_df = variance_df)
     fit$auto <- NULL
     fit$outlier <- outlier
     label <- if (is.numeric(model[[1]])) format_noise_orders(model[[1]])
@@ -494,15 +558,21 @@ tf <- function(y, u = NULL, model = NULL, h = default_horizon(seasonal_periods),
   }
 
   inputs <- resolve_auto_inputs(model, nu)
-  # HK's candidate scoring: Hannan-Rissanen in fast mode, full ML otherwise,
-  # unless chosen explicitly. Hannan-Rissanen can't take a rational input or
-  # a hand-written input model, so those keep full ML by default.
-  if (is.null(hk_method)) {
-    hr_ok <- all(inputs$den_orders == 0L) && all(!nzchar(inputs$models))
-    hk_method <- if (isTRUE(fast) && hr_ok) "HR" else "ML"
-  } else {
-    hk_method <- match.arg(hk_method, c("HR", "ML"))
+  # Hannan-Rissanen can't take an input with a denominator or a hand-written
+  # model: the default is then conditional ML, an explicit "HR" an error.
+  hr_unsupported <- nu > 0L && (any(nzchar(inputs$models)) || any(inputs$den_orders > 0L))
+  if (method_ident == "HR" && hr_unsupported) {
+    if (!method_ident_default) {
+      stop("method_ident = \"HR\" can't take an input with a denominator or a hand-written model; use \"CML\" or \"EML\"")
+    }
+    method_ident <- "CML"
   }
+  # The search's scoring: Hannan-Rissanen, or maximum likelihood, exact
+  # (whatever the length and periods) or conditional.
+  search <- switch(method_ident,
+                   HR = list(method = "HR", max_n = 0, max_period = 12),
+                   CML = list(method = "ML", max_n = 0, max_period = 12),
+                   EML = list(method = "ML", max_n = Inf, max_period = Inf))
 
   # The search's own final fit uses `method` too, so it can be taken as the
   # final estimation when it is exactly what model_tf() would be asked for
@@ -550,7 +620,10 @@ tf <- function(y, u = NULL, model = NULL, h = default_horizon(seasonal_periods),
                                 allow_mean = allow_mean, optimizer = optimizer,
                                 critical_value = outlierVec[1], max_rounds = robust_max_rounds,
                                 tc_coef = outlierVec[6], outlier_max_iterations = outlierVec[7],
-                                h = 0, identification_method = hk_method, method = method)
+                                h = 0, identification_method = search$method, method = method,
+                                exact_search_max_n = search$max_n,
+                                exact_search_max_period = search$max_period,
+                                forecast_variance_df = variance_df)
     a <- list(noise_orders = rob$identification$noise_orders,
              include_mean = rob$identification$include_mean,
              tried = rob$identification$tried,
@@ -572,7 +645,8 @@ tf <- function(y, u = NULL, model = NULL, h = default_horizon(seasonal_periods),
                      allow_mean = allow_mean,
                      hr_bias_correct = gm$hr_bias_correct,
                      optimizer = optimizer,
-                     parsimony_threshold = gm$parsimony_threshold, h = hAuto, method = method)
+                     parsimony_threshold = gm$parsimony_threshold, h = hAuto, method = method,
+                     forecast_variance_df = variance_df)
   } else {
     a <- model_tf_auto(y, seasonal_periods = seasonal_periods, u = u,
                   num_orders = inputs$num_orders, den_orders = inputs$den_orders,
@@ -582,7 +656,8 @@ tf <- function(y, u = NULL, model = NULL, h = default_horizon(seasonal_periods),
                   min_seasonal_q = min_seasonal_q, max_seasonal_q = max_seasonal_q,
                   min_d = min_d, max_d = max_d,
                   min_seasonal_d = min_seasonal_d, max_seasonal_d = max_seasonal_d,
-                  max_order = max_order, allow_mean = allow_mean,
+                  seasonal_test = seasonal_test,
+                  max_order = max_order, allow_mean = allow_mean, allow_drift = allow_drift,
                   kpss_critical05 = kpss_critical05,
                   seasonal_diff_threshold = seasonal_diff_threshold,
                   boxcox = boxcox, boxcox_lambda = boxcox_lambda,
@@ -590,23 +665,30 @@ tf <- function(y, u = NULL, model = NULL, h = default_horizon(seasonal_periods),
                   boxcox_search_upper = boxcox_search_upper,
                   optimizer = optimizer, info_criterion = info_criterion,
                   min_abs_tstat = min_abs_tstat, h = hAuto,
-                  identification_method = hk_method, method = method)
+                  identification_method = search$method, method = method,
+                  exact_search_max_n = search$max_n,
+                  exact_search_max_period = search$max_period,
+                  forecast_variance_df = variance_df)
   }
   lambda <- if (isTRUE(a$boxcox_applied)) a$boxcox_lambda else NA_real_
+  # The identification's own constant: a mean without differences, a drift
+  # with one (allow_drift; the search never keeps one with more).
+  k_auto <- noise_differences(a$noise_orders)
+  auto_constant <- if (!isTRUE(a$include_mean)) FALSE else if (k_auto == 1L) "drift" else "constant"
 
   # constant = TRUE: a mean (no differences) or a drift (one) is added to the
-  # identified model unless the identification already included a mean; a
+  # identified model unless the identification already included one; a
   # constant input taken out above only ever asks for a mean. `max_k` is the
   # most differences the requested constant can take (-1: none requested).
   max_k <- if (isTRUE(constant)) 1L else if (length(ones) && is.null(constant)) 0L else -1L
   cr <- NULL
   if (max_k >= 0L) {
-    k <- noise_differences(a$noise_orders)
+    k <- k_auto
     if (k > max_k) {
       if (isTRUE(constant)) {
         warning(sprintf("constant = TRUE: no constant added, the identified model has %d differences", k))
       }
-    } else if (!(k == 0L && isTRUE(a$include_mean))) {
+    } else if (isFALSE(auto_constant)) {
       cr <- constant_regressor(k, length(y), steps)
       reuse <- FALSE
     }
@@ -625,7 +707,11 @@ tf <- function(y, u = NULL, model = NULL, h = default_horizon(seasonal_periods),
     if (!is.null(uw) && !is.null(h) && (is.matrix(h) || nu == 0L)) {
       fut <- if (is.matrix(h)) h else matrix(0, as.integer(h)[1], 0)
       if (ncol(fut) != nu) stop(sprintf("h must have one column per input (%d), got %d", nu, ncol(fut)))
-      if (a$include_mean) fut <- cbind(fut, 1)
+      if (identical(auto_constant, "drift")) {
+        fut <- cbind(fut, length(y) + seq_len(nrow(fut)))
+      } else if (identical(auto_constant, "constant")) {
+        fut <- cbind(fut, 1)
+      }
       if (ncol(uw) > ncol(fut)) fut <- cbind(fut, matrix(0, nrow(fut), ncol(uw) - ncol(fut)))
       h <- fut
     }
@@ -642,12 +728,13 @@ tf <- function(y, u = NULL, model = NULL, h = default_horizon(seasonal_periods),
     }
     fit <- model_tf(yw, u = uw, model = mw, h = h, method = method,
                    outlier = outlier, par0 = p0, optimizer = optimizer,
-                   lower = lower, upper = upper)
+                   lower = lower, upper = upper, estimate_initial = estimate_initial,
+                   forecast_variance_df = variance_df)
   }
   fit$auto <- list(noise_orders = a$noise_orders, include_mean = a$include_mean, tried = a$tried)
   fit$outlier <- outlier
   finish_fit(fit, ys, lambda, level, biasadj, format_noise_orders(a$noise_orders),
-             inputs = nu > 0L, constant = if (!is.null(cr)) cr$kind else isTRUE(a$include_mean))
+             inputs = nu > 0L, constant = if (!is.null(cr)) cr$kind else auto_constant)
 }
 
 # TRUE when the noise element of `model` asks for automatic identification

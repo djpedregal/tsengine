@@ -1,6 +1,7 @@
 #include "autoarima.h"
 
 #include "hannanrissanen.h"
+#include "stl.h"
 
 #include <algorithm>
 #include <cmath>
@@ -407,9 +408,11 @@ std::string buildFixedInputString(int ci, const FixedInput &fi) {
 // searched) and, if requested, a constant-regressor "mean" term, as
 // model-string components + matching u columns. Shared by the search,
 // the common-sample-size re-evaluation pass, and the final refit, so all
-// three ever build a model the same way.
+// three ever build a model the same way. With `drift` the constant's
+// column is the time index 1..T instead of ones (AutoArimaOptions::
+// allowDrift: a model with one difference, which turns it into a constant).
 void appendFixedInputsAndMean(std::vector<std::string> &modelStrings, mat &u, bool mean,
-                              const std::vector<FixedInput> &fixedInputs, arma::uword T) {
+                              const std::vector<FixedInput> &fixedInputs, arma::uword T, bool drift = false) {
   if (fixedInputs.empty() && !mean) return;
   u.set_size(T, fixedInputs.size() + (mean ? 1 : 0));
   arma::uword col = 0;
@@ -421,7 +424,7 @@ void appendFixedInputsAndMean(std::vector<std::string> &modelStrings, mat &u, bo
   if (mean) {
     int ci = (int)modelStrings.size();
     modelStrings.push_back("(u" + std::to_string(ci) + "_b0)");
-    u.col(col) = vec(T, arma::fill::ones);
+    u.col(col) = drift ? arma::regspace<vec>(1.0, (double)T) : vec(T, arma::fill::ones);
   }
 }
 
@@ -430,11 +433,12 @@ void appendFixedInputsAndMean(std::vector<std::string> &modelStrings, mat &u, bo
 // inputs the future input values must be given as a matrix, since modelTF0
 // reads a count as the next value of the *first* input and forecasts one
 // step (so a model with a constant used to return a single meaningless
-// forecast). The constant's column (the last one, when `mean`) is 1; a
+// forecast). The constant's column (the last one, when `mean`) is 1, or
+// T+1..T+h for a drift (T = fo.u's rows); a
 // caller's fixed input has no known future here, so its forecasts are NaN.
 // Outlier dummies that modelTF's own detection appends are extended with
 // zeros by modelTF0 itself.
-void setForecastHorizon(ModelTFOptions &fo, int h, bool mean) {
+void setForecastHorizon(ModelTFOptions &fo, int h, bool mean, bool drift = false) {
   if (h <= 0) {
     fo.nofs.empty = true;
     fo.nofs.isCount = false;
@@ -448,7 +452,14 @@ void setForecastHorizon(ModelTFOptions &fo, int h, bool mean) {
   }
   fo.nofs.isCount = false;
   fo.nofs.futureInputs = mat(h, fo.u.n_cols, arma::fill::value(arma::datum::nan));
-  if (mean) fo.nofs.futureInputs.col(fo.u.n_cols - 1).ones();
+  if (mean) {
+    if (drift) {
+      double T = (double)fo.u.n_rows;
+      fo.nofs.futureInputs.col(fo.u.n_cols - 1) = arma::regspace<vec>(T + 1.0, T + (double)h);
+    } else {
+      fo.nofs.futureInputs.col(fo.u.n_cols - 1).ones();
+    }
+  }
 }
 
 struct EvalContext {
@@ -470,6 +481,18 @@ struct EvalContext {
   const vec *wSearch = nullptr;
   const mat *wInputs = nullptr;
   bool hrBiasCorrect = true;
+
+  // The search's constant (Candidate::mean) is a drift (d+sum(D_i)==1, see
+  // AutoArimaOptions::allowDrift): its column is the time index, and
+  // driftStep is what the differencing turns it into (1 for d = 1, the
+  // period for one seasonal difference) -- Hannan-Rissanen's intercept on
+  // the differenced series divided by it is the drift's gain.
+  bool drift = false;
+  double driftStep = 1.0;
+
+  // FullML only: score the candidates by exact ML, sigma^2 counted in the
+  // criteria (AutoArimaOptions::exactSearchMaxN), instead of conditional ML.
+  bool exact = false;
 };
 
 // Rejects a Hannan-Rissanen candidate whose implied AR or MA polynomial
@@ -528,8 +551,15 @@ bool hrUnitRootReject(const HRResult &hr, int p, int q, const std::vector<int> &
 // the search's final candidate comparison is always made on the genuine
 // model, not on HR's own (approximate) sigma^2, regardless of which
 // method scored the candidate during the stepwise walk.
+// (`meanScale`: the constant's column after differencing -- 1 for a mean,
+// EvalContext::driftStep for a drift -- so its gain is the differenced
+// series' mean over meanScale. That mean is hr.impliedMean, not the
+// regression's intercept hr.mean, which is mean * (1 - sum AR): with the
+// intercept, every AR candidate with a constant was re-scored around the
+// wrong level, and on series far from zero white noise won.)
 vec hrResultToParVector(const HRResult &hr, const ModelSpec &spec, const Candidate &c,
-                        const std::vector<int> &seasonalPeriods, const std::vector<FixedInput> &fixedInputs) {
+                        const std::vector<int> &seasonalPeriods, const std::vector<FixedInput> &fixedInputs,
+                        double meanScale = 1.0) {
   std::map<std::string, double> vals;
   for (int j = 1; j <= c.p; ++j) vals["ar" + std::to_string(j)] = hr.arCoef(j - 1);
   for (int j = 1; j <= c.q; ++j) vals["ma" + std::to_string(j)] = hr.maCoef(j - 1);
@@ -545,7 +575,7 @@ vec hrResultToParVector(const HRResult &hr, const ModelSpec &spec, const Candida
     for (int j = 0; j <= fixedInputs[k].numOrder; ++j)
       vals["u" + std::to_string(ci) + "_b" + std::to_string(j)] = hr.inputCoef[k](j);
   }
-  if (c.mean) vals["u" + std::to_string(nInputs + 1) + "_b0"] = hr.mean;
+  if (c.mean) vals["u" + std::to_string(nInputs + 1) + "_b0"] = hr.impliedMean / meanScale;
 
   vec par(spec.paramNames.size(), arma::fill::zeros);
   for (size_t i = 0; i < spec.paramNames.size(); ++i) {
@@ -671,9 +701,10 @@ AutoArimaCandidate evaluateCandidateHR(const Candidate &c, const EvalContext &ct
     // mismatch otherwise.
     std::vector<std::string> model = {ordersToModelStrings({noiseVec})[0]};
     mat dummyU;
-    appendFixedInputsAndMean(model, dummyU, c.mean, *ctx.fixedInputs, ctx.y->n_elem);
+    appendFixedInputsAndMean(model, dummyU, c.mean, *ctx.fixedInputs, ctx.y->n_elem, ctx.drift);
     ModelSpec spec = parseModel(model);
-    result.par = hrResultToParVector(hr, spec, c, ctx.seasonalPeriods, *ctx.fixedInputs);
+    result.par = hrResultToParVector(hr, spec, c, ctx.seasonalPeriods, *ctx.fixedInputs,
+                                     ctx.drift ? ctx.driftStep : 1.0);
 
     result.aicc = AICc;
     result.score = score;
@@ -738,13 +769,17 @@ AutoArimaCandidate evaluateCandidate(const Candidate &c, const EvalContext &ctx)
     result.noiseOrders = noiseVec;
     std::vector<std::string> model = {ordersToModelStrings({noiseVec})[0]};
     mat u;
-    appendFixedInputsAndMean(model, u, c.mean, *ctx.fixedInputs, ctx.y->n_elem);
+    appendFixedInputsAndMean(model, u, c.mean, *ctx.fixedInputs, ctx.y->n_elem, ctx.drift);
     TFCallArgs args;
     args.y = *ctx.y;
     args.u = u;
     args.model = model;
-    args.back = 0; // conditional ML during the search: same (d,D) throughout, so AICc is
-                    // already comparable, and CML is much cheaper for a many-candidate search
+    // Exact ML (CML start, then EML, as the final fit) on short series,
+    // sigma^2 counted in the criteria as a parameter; conditional ML
+    // otherwise, much cheaper for a many-candidate search on long series
+    // (AutoArimaOptions::exactSearchMaxN). Same (d,D) throughout either way.
+    args.back = ctx.exact ? -2 : 0;
+    if (ctx.exact) args.criterionExtraParams = 1;
     args.outlier = vec({0.0}); // no outlier detection during order search (see file comment)
     args.optimizer = ctx.optimizer;
     args.out = args.out2 = args.out3 = args.unit = false;
@@ -1122,8 +1157,21 @@ AutoArimaResult modelTFauto(const vec &yIn, const AutoArimaOptions &opts) {
     for (int i = 0; i < nSeason; ++i)
       for (int k = 0; k < D[i]; ++k) working = diffSeries(working, opts.seasonalPeriods[i]);
   } else {
+    if (!opts.fixedSeasonalD.empty() && (int)opts.fixedSeasonalD.size() != nSeason)
+      throw std::invalid_argument("modelTFauto: fixedSeasonalD must have one entry per seasonal period");
+    // SeasonalTest::SeasonalStrength: on the transformed series itself
+    // (gaps filled linearly by seasonalStrength()), one seasonal period only
+    const bool byStrength = opts.fixedSeasonalD.empty() && opts.seasonalTest == SeasonalTest::SeasonalStrength &&
+                            nSeason == 1 && opts.seasonalPeriods[0] > 1;
     for (int i = 0; i < nSeason; ++i) {
-      D[i] = nsdiffs(working, opts.seasonalPeriods[i], sb.minD[i], sb.maxD[i], opts.seasonalDiffThreshold);
+      if (!opts.fixedSeasonalD.empty())
+        D[i] = clampInt(opts.fixedSeasonalD[i], sb.minD[i], sb.maxD[i]);
+      else if (byStrength)
+        D[i] = clampInt(seasonalStrengthDiffs(yWork, opts.seasonalPeriods[i], opts.seasonalStrengthThreshold,
+                                              opts.seasonalStrengthWindow),
+                        sb.minD[i], sb.maxD[i]);
+      else
+        D[i] = nsdiffs(working, opts.seasonalPeriods[i], sb.minD[i], sb.maxD[i], opts.seasonalDiffThreshold);
       for (int k = 0; k < D[i]; ++k) working = diffSeries(working, opts.seasonalPeriods[i]);
     }
     d = ndiffs(working, opts.minD, opts.maxD, opts.kpssCritical05);
@@ -1165,7 +1213,16 @@ AutoArimaResult modelTFauto(const vec &yIn, const AutoArimaOptions &opts) {
 
   int totalDiff = d;
   for (int Di : D) totalDiff += Di;
-  bool meanAllowed = opts.allowMean && totalDiff == 0;
+  // The search's constant term (Candidate::mean): an intercept without
+  // differences, a drift with one (opts.allowDrift), none
+  // with more. The unit-root conversion below, which adds differences,
+  // drops it, so it never meets a model with another difference.
+  bool driftSearch = opts.allowDrift && totalDiff == 1;
+  bool meanAllowed = (opts.allowMean && totalDiff == 0) || driftSearch;
+  double driftStep = 1.0;
+  if (driftSearch && d == 0)
+    for (int i = 0; i < nSeason; ++i)
+      if (D[i] == 1) driftStep = (double)opts.seasonalPeriods[i];
 
   EvalContext ctx;
   // yWork (Box-Cox-transformed but with real NaN gaps left in place), not
@@ -1187,6 +1244,12 @@ AutoArimaResult modelTFauto(const vec &yIn, const AutoArimaOptions &opts) {
   ctx.wSearch = &wSearch;
   ctx.wInputs = &wInputs;
   ctx.hrBiasCorrect = opts.hrBiasCorrect;
+  ctx.drift = driftSearch;
+  ctx.driftStep = driftStep;
+  ctx.exact = opts.identificationMethod == IdentificationMethod::FullML && opts.exactSearchMaxN > 0 &&
+              yWork.n_elem <= (arma::uword)opts.exactSearchMaxN &&
+              std::all_of(opts.seasonalPeriods.begin(), opts.seasonalPeriods.end(),
+                          [&](int s) { return s <= opts.exactSearchMaxPeriod; });
 
   std::vector<AutoArimaCandidate> tried;
   std::set<std::string> seen;
@@ -1284,22 +1347,31 @@ AutoArimaResult modelTFauto(const vec &yIn, const AutoArimaOptions &opts) {
   // selects) afterward, so the winner reported is the best candidate *on a
   // fair footing*, not just the best one the greedy walk happened to reach
   // first under each candidate's own (possibly different) sample size.
+  // With the exact search (ctx.exact) every candidate already has the same
+  // sample (all observations, same d/D), so this pass only runs when gaps
+  // made the counts differ, and then re-scores with the exact likelihood
+  // and sigma^2 counted, as the search did.
   {
-    double commonN = -1;
+    double commonN = -1, maxN = -1;
     for (auto &c : tried)
-      if (c.ok && (commonN < 0 || c.infoN < commonN)) commonN = c.infoN;
+      if (c.ok) {
+        if (commonN < 0 || c.infoN < commonN) commonN = c.infoN;
+        if (c.infoN > maxN) maxN = c.infoN;
+      }
+    if (ctx.exact && maxN == commonN) commonN = -1;
     if (commonN > 0) {
       AutoArimaCandidate *newBest = nullptr;
       for (auto &c : tried) {
         if (!c.ok) continue;
         std::vector<std::string> model = {ordersToModelStrings({c.noiseOrders})[0]};
         mat u;
-        appendFixedInputsAndMean(model, u, c.includeMean, opts.fixedInputs, yWork.n_elem);
+        appendFixedInputsAndMean(model, u, c.includeMean, opts.fixedInputs, yWork.n_elem, driftSearch);
         TFCallArgs args;
         args.y = yWork;
         args.u = u;
         args.model = model;
-        args.back = 0;
+        args.back = ctx.exact ? -1 : 0;
+        args.exactCriteria = ctx.exact;
         args.outlier = vec({0.0});
         args.optimizer = opts.optimizer;
         args.out = args.out2 = args.out3 = args.unit = false;
@@ -1310,8 +1382,9 @@ AutoArimaResult modelTFauto(const vec &yIn, const AutoArimaOptions &opts) {
           TFResult res = modelTF0(args);
           // estimate=false counts no parameters: add back each candidate's
           // own penalty (without it every criterion was just log SIGMA, and
-          // the re-ranking favoured the largest models).
-          penalizeCriteria(res.AIC, res.AICc, res.SBC, res.HQC, res.infoN, (int)c.par.n_elem);
+          // the re-ranking favoured the largest models); sigma^2 too with
+          // the exact search.
+          penalizeCriteria(res.AIC, res.AICc, res.SBC, res.HQC, res.infoN, (int)c.par.n_elem + (ctx.exact ? 1 : 0));
           c.aicc = res.AICc;
           c.score = criterionValue(res, opts.infoCriterion);
           c.infoN = res.infoN;
@@ -1342,14 +1415,15 @@ AutoArimaResult modelTFauto(const vec &yIn, const AutoArimaOptions &opts) {
     auto noiseVec = buildNoiseVec(cand, d, D, opts.seasonalPeriods);
     std::vector<std::string> model = {ordersToModelStrings({noiseVec})[0]};
     mat u;
-    appendFixedInputsAndMean(model, u, cand.mean, opts.fixedInputs, yWork.n_elem);
+    appendFixedInputsAndMean(model, u, cand.mean, opts.fixedInputs, yWork.n_elem, driftSearch);
     ModelTFOptions fo;
     fo.model = model;
     fo.u = u;
     fo.method = opts.finalMethod;
     fo.outlier = vec({0});
     fo.optimizer = opts.optimizer;
-    setForecastHorizon(fo, opts.h, cand.mean);
+    fo.forecastVarianceDf = opts.forecastVarianceDf;
+    setForecastHorizon(fo, opts.h, cand.mean, driftSearch);
     NumericModelOrders orders;
     orders.push_back(noiseVec);
     // On the Box-Cox scale when boxcoxApplied -- see AutoArimaResult::fit's
@@ -1371,7 +1445,7 @@ AutoArimaResult modelTFauto(const vec &yIn, const AutoArimaOptions &opts) {
   if (opts.minAbsTStat > 0) {
     std::vector<std::string> finalModel = {ordersToModelStrings({finalOrders[0]})[0]};
     mat finalU;
-    appendFixedInputsAndMean(finalModel, finalU, bestCand.mean, opts.fixedInputs, yWork.n_elem);
+    appendFixedInputsAndMean(finalModel, finalU, bestCand.mean, opts.fixedInputs, yWork.n_elem, driftSearch);
     ModelSpec spec = parseModel(finalModel);
     int npar = (int)result.fit.par.n_elem;
     if (npar > 0 && (int)spec.paramNames.size() == npar) {
@@ -1422,7 +1496,7 @@ AutoArimaResult modelTFauto(const vec &yIn, const AutoArimaOptions &opts) {
     auto specOf = [&](const std::vector<int> &noiseVec, bool mean) {
       std::vector<std::string> model = {ordersToModelStrings({noiseVec})[0]};
       mat uTmp;
-      appendFixedInputsAndMean(model, uTmp, mean, opts.fixedInputs, yWork.n_elem);
+      appendFixedInputsAndMean(model, uTmp, mean, opts.fixedInputs, yWork.n_elem, driftSearch);
       return parseModel(model);
     };
     Candidate converted = bestCand;
@@ -1699,6 +1773,7 @@ AutoArimaResult modelTFautoGM(const vec &yIn, const AutoArimaGMOptions &opts) {
     fo.method = opts.finalMethod;
     fo.outlier = vec({0});
     fo.optimizer = opts.optimizer;
+    fo.forecastVarianceDf = opts.forecastVarianceDf;
     setForecastHorizon(fo, opts.h, cand.mean);
     return modelTF(yWork, fo);
   };
@@ -1761,6 +1836,7 @@ RobustAutoArimaResult modelTFautoRobust(const vec &yIn, const RobustAutoArimaOpt
     fo.method = method;
     fo.optimizer = opts.identificationOptions.optimizer;
     fo.outlier = vec({C, 1, 1, 1, 1, opts.tcCoef, (double)opts.outlierMaxIterations});
+    fo.forecastVarianceDf = opts.forecastVarianceDf;
     setForecastHorizon(fo, forecast ? opts.h : 0, mean);
     return modelTF(yIn, fo);
   };

@@ -36,8 +36,10 @@ Rcpp::List tsengine_modelTFauto_cpp(Rcpp::NumericVector y,
                                     std::vector<int> minSeasonalQ, std::vector<int> maxSeasonalQ,
                                     int minD, int maxD,
                                     std::vector<int> minSeasonalD, std::vector<int> maxSeasonalD,
+                                    std::vector<int> fixedSeasonalD,
                                     int maxOrder,
                                     bool allowMean,
+                                    bool allowDrift,
                                     double kpssCritical05,
                                     double seasonalDiffThreshold,
                                     std::string boxcox,
@@ -49,7 +51,11 @@ Rcpp::List tsengine_modelTFauto_cpp(Rcpp::NumericVector y,
                                     double minAbsTStat,
                                     int h,
                                     std::string identificationMethod,
-                                    std::string method) {
+                                    std::string method,
+                                    int exactSearchMaxN,
+                                    int exactSearchMaxPeriod,
+                                    std::string seasonalTest,
+                                    bool forecastVarianceDf) {
   tf::AutoArimaOptions opts;
   opts.seasonalPeriods = seasonalPeriods;
 
@@ -82,8 +88,10 @@ Rcpp::List tsengine_modelTFauto_cpp(Rcpp::NumericVector y,
   opts.maxD = maxD;
   opts.minSeasonalD = minSeasonalD;
   opts.maxSeasonalD = maxSeasonalD;
+  opts.fixedSeasonalD = fixedSeasonalD;
   opts.maxOrder = maxOrder;
   opts.allowMean = allowMean;
+  opts.allowDrift = allowDrift;
   opts.kpssCritical05 = kpssCritical05;
   opts.seasonalDiffThreshold = seasonalDiffThreshold;
   opts.boxcox = tsengine::parseBoxCoxMode(boxcox);
@@ -96,6 +104,12 @@ Rcpp::List tsengine_modelTFauto_cpp(Rcpp::NumericVector y,
   opts.h = h;
   opts.identificationMethod = tsengine::parseIdentificationMethod(identificationMethod);
   opts.finalMethod = method;
+  opts.forecastVarianceDf = forecastVarianceDf;
+  opts.exactSearchMaxN = exactSearchMaxN;
+  opts.exactSearchMaxPeriod = exactSearchMaxPeriod;
+  if (seasonalTest == "seas") opts.seasonalTest = tf::SeasonalTest::SeasonalStrength;
+  else if (seasonalTest == "ar") opts.seasonalTest = tf::SeasonalTest::ARCoefficient;
+  else Rcpp::stop("seasonalTest must be \"seas\" or \"ar\"");
 
   arma::vec yv = Rcpp::as<arma::vec>(y);
 
@@ -136,7 +150,8 @@ Rcpp::List tsengine_modelTFautoGM_cpp(Rcpp::NumericVector y,
                                       std::string optimizer,
                                       double parsimonyThreshold,
                                       int h,
-                                      std::string method) {
+                                      std::string method,
+                                    bool forecastVarianceDf) {
   tf::AutoArimaGMOptions opts;
   opts.seasonalPeriods = seasonalPeriods;
 
@@ -174,6 +189,7 @@ Rcpp::List tsengine_modelTFautoGM_cpp(Rcpp::NumericVector y,
   opts.parsimonyThreshold = parsimonyThreshold;
   opts.h = h;
   opts.finalMethod = method;
+  opts.forecastVarianceDf = forecastVarianceDf;
 
   arma::vec yv = Rcpp::as<arma::vec>(y);
 
@@ -229,7 +245,10 @@ Rcpp::List tsengine_modelTFautoRobust_cpp(Rcpp::NumericVector y,
                                           double criticalValue, int maxRounds, double tcCoef,
                                           int outlierMaxIterations, int h,
                                           std::string identificationMethod,
-                                          std::string method) {
+                                          std::string method,
+                                          int exactSearchMaxN,
+                                          int exactSearchMaxPeriod,
+                                    bool forecastVarianceDf) {
   tf::RobustAutoArimaOptions opts;
   opts.identificationOptions.seasonalPeriods = seasonalPeriods;
   opts.identificationOptions.minP = minP;
@@ -253,6 +272,10 @@ Rcpp::List tsengine_modelTFautoRobust_cpp(Rcpp::NumericVector y,
   opts.identificationOptions.infoCriterion = tsengine::parseInfoCriterion(infoCriterion);
   opts.identificationOptions.minAbsTStat = minAbsTStat;
   opts.identificationOptions.identificationMethod = tsengine::parseIdentificationMethod(identificationMethod);
+  // the identification rounds' likelihood (AutoArimaOptions::exactSearchMaxN;
+  // 0, conditional, is robustIdentificationDefaults()'s)
+  opts.identificationOptions.exactSearchMaxN = exactSearchMaxN;
+  opts.identificationOptions.exactSearchMaxPeriod = exactSearchMaxPeriod;
   opts.identificationOptions.h = 0; // intermediate rounds never need a forecast of their own
 
   opts.engine = (engine == "GM") ? tf::RobustIdentificationEngine::GM : tf::RobustIdentificationEngine::HK;
@@ -278,6 +301,7 @@ Rcpp::List tsengine_modelTFautoRobust_cpp(Rcpp::NumericVector y,
   opts.outlierMaxIterations = outlierMaxIterations;
   opts.h = h;
   opts.method = method;
+  opts.forecastVarianceDf = forecastVarianceDf;
 
   arma::vec yv = Rcpp::as<arma::vec>(y);
   tf::RobustAutoArimaResult res = tf::modelTFautoRobust(yv, opts);

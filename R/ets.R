@@ -15,7 +15,8 @@
 #' is \code{NULL} (the default) -- or its first element is \code{NA} -- the
 #' ES type is selected automatically first, and the selected type is then
 #' estimated exactly as if it had been given (so \code{method},
-#' \code{outlier} and \code{h} apply to it as usual).
+#' \code{outlier} and \code{h} apply to it as usual). The selection is
+#' estimated by \code{method_ident}, not by \code{method}.
 #'
 #' @param y The series: a numeric vector or a series with dates, as in
 #'   \code{\link{tf}} (\code{ts}, \code{zoo}/\code{xts}, or a data frame with
@@ -76,7 +77,49 @@
 #'   several seasonal periods (see \code{seasonal_periods}), where it is
 #'   \code{"CML"}; pass \code{method = "EML"} to estimate those by exact
 #'   maximum likelihood. The trigonometric types default to \code{"EML"}
-#'   always.
+#'   always. In automatic mode \code{method} estimates only the selected
+#'   model; the selection itself is estimated by \code{method_ident}.
+#' @param method_ident How the identification is estimated: the automatic
+#'   selection of the type (every candidate) and, with \code{arma = "auto"},
+#'   the identification of the ARMA orders (the white-noise fit whose
+#'   residuals Hannan-Rissanen reads, and its comparison with the ARMA
+#'   fit). \code{"CML"} (the default): conditional maximum likelihood, the
+#'   candidates compared by the criteria of their conditional residuals;
+#'   \code{"EML"}: exact maximum likelihood, the candidates compared by the
+#'   criteria of the exact likelihood (slower). Either way the candidates
+#'   are compared on a common sample size, and the model identified is then
+#'   estimated by \code{method}. A candidate whose reduced form is
+#'   non-invertible is left out, except, with \code{"EML"}, a seasonal type
+#'   whose seasonal parameter ends on its lower bound (a fixed seasonal
+#'   pattern, which the exact likelihood estimates). With \code{bounds =
+#'   "usual"}, \code{"AA"} is also left out when its \code{slope} ends on its
+#'   upper bound (\code{slope = level}): its trend would follow every ramp
+#'   within the seasonal period. With trigonometric seasonality the
+#'   selection of the type and of the cycles is always by exact maximum
+#'   likelihood (the conditional criteria can't rank these types);
+#'   \code{method_ident} then applies to the ARMA identification only.
+#' @param cml_initial How the conditional likelihood starts (\code{method} or
+#'   \code{method_ident} \code{"CML"}, and the conditional stage of
+#'   \code{"EML"}). \code{"zero"}: the values before the sample are zero and
+#'   the first observations are lost to the differences; with the
+#'   parameters near the unit-root boundary (a nearly fixed trend or
+#'   seasonal pattern) that start lasts the whole sample. \code{"estimate"}:
+#'   they are estimated by least squares, concentrated out (for an ES type,
+#'   its initial states: level, slope, seasonal), over the whole sample, and
+#'   counted as parameters by the criteria; not with outlier detection.
+#'   \code{NULL} (the default): \code{"estimate"} for the automatic selection
+#'   (\code{model = NULL}) identified by \code{"CML"} of a yearly series
+#'   (\code{y} with frequency 1 -- a \code{ts} or yearly dates -- and no
+#'   seasonal periods), without outlier detection; \code{"zero"} otherwise
+#'   (a plain vector has no frequency). On short yearly series the zero
+#'   start favours reactive slopes, which extrapolate poorly.
+#' @param forecast_variance The innovation variance behind the forecast
+#'   standard deviations and intervals, as in \code{\link{tf}}: \code{"df"}
+#'   (the default) with the degrees-of-freedom correction
+#'   \eqn{\sigma^2 n/(n - k)}, \eqn{k} the estimated parameters (those at a
+#'   bound included) plus the initial states estimated with
+#'   \code{cml_initial = "estimate"} in a conditional fit;
+#'   \code{"ml"} without it. Only the forecast variance changes.
 #' @param outlier Automatic outlier detection vector, same as in
 #'   \code{\link{tf}} (\code{0}, the default, disables it; \code{TRUE}
 #'   computes the threshold from the sample size).
@@ -134,15 +177,20 @@
 #'   seasonal period, as in \code{\link{tf}}; see \code{\link{log_level_test}};
 #'   the ES type is then selected on that scale). With trigonometric
 #'   seasonality the period is \code{seasonal_periods} (or the series' own),
-#'   rounded. \code{NULL} (the default)
+#'   rounded. With \code{"auto"} or \code{"loglevel"}, a series with fewer
+#'   than \eqn{2m} observations (\eqn{m} the largest seasonal period, or 1
+#'   without seasonality) is too short to estimate lambda and is not
+#'   transformed (\code{boxcox_lambda} \code{NA}). \code{NULL} (the default)
 #'   is \code{"auto"}; pass \code{boxcox = "none"} for no transform. Every transform but \code{"none"} and a fixed
 #'   \code{boxcox_lambda} of 1 needs positive data (zeros are allowed only
 #'   for a fixed lambda above 0): requesting one for other data is an error,
 #'   while the default is simply not applied. The forecasts (\code{py}, \code{stdpy}, \code{lower},
-#'   \code{upper}), \code{y0} and the decomposition (\code{comp},
-#'   \code{\link{components}}) are returned on the original scale; the
-#'   model itself (\code{par}, \code{covpar}, \code{e}, \code{tfout}, the
-#'   table, the information criteria) stays on the transformed scale.
+#'   \code{upper}) and \code{y0} are returned on the original scale; the
+#'   model itself (\code{par}, \code{covpar}, \code{residuals}, \code{tfout},
+#'   the table, the information criteria) and the decomposition
+#'   (\code{comp}, and \code{\link{components}} by default) stay on the
+#'   transformed scale (\code{components(fit, scale = "original")} takes the
+#'   decomposition back).
 #' @param boxcox_lambda Lambda for \code{boxcox = "fixed"}.
 #' @param boxcox_search_lower,boxcox_search_upper Search interval for
 #'   \code{boxcox = "auto"}. Defaults \code{-1}/\code{2}.
@@ -189,6 +237,13 @@
 #'   keeps the identified orders. The outcome is in
 #'   \code{arma_identification} (\code{pruned}, and \code{pruned_from}, the
 #'   orders before).
+#' @param damped_trend_on_log Automatic type selection on the log scale
+#'   (a Box-Cox \eqn{\lambda} of exactly 0, given or selected): \code{TRUE}
+#'   (the default) leaves the types with an undamped trend (\code{"AN"},
+#'   \code{"AA"} and the trigonometric \code{"AT"}) out of the candidates,
+#'   since an additive trend on the logs is an exponential trend on the
+#'   original scale; the damped types still compete. \code{FALSE}: every
+#'   type. A given \code{model} is never affected.
 #'
 #' @return An object of class \code{"tsengine_ets"}, a list with components:
 #'   \describe{
@@ -211,8 +266,9 @@
 #'       the trigonometric types the sum of that period's harmonics),
 #'       \code{irregular}, plus one
 #'       column per transfer-function input and outlier (see
-#'       \code{\link{components}}). On the original scale of \code{y} and
-#'       dated like \code{y}, in its own type.
+#'       \code{\link{components}}). On the model's (transformed) scale, as
+#'       \code{components(fit)} by default, and dated like \code{y}, in its
+#'       own type.
 #'       The irregular is \code{NA} at missing observations.}
 #'     \item{tfout}{The contribution of each input and outlier, one column
 #'       each, on the scale of the model.}
@@ -318,6 +374,9 @@
 #' @export
 ets <- function(y, u = NULL, model = NULL, h = NULL,
                 method = c("EML", "CML", "NONE"),
+                method_ident = c("CML", "EML"),
+                cml_initial = NULL,
+                forecast_variance = c("df", "ml"),
                 outlier = 0,
                 par0 = NULL,
                 optimizer = c("trustregion", "armijo", "fletcher"),
@@ -332,10 +391,15 @@ ets <- function(y, u = NULL, model = NULL, h = NULL,
                 arma = NULL,
                 arma_max = NULL,
                 min_abs_tstat = 1.5,
+                damped_trend_on_log = TRUE,
                 level = c(80, 95), biasadj = FALSE,
                 fast = TRUE) {
   method_default <- missing(method)
   method <- match.arg(method)
+  method_ident <- match.arg(method_ident)
+  if (!is.null(cml_initial)) cml_initial <- match.arg(cml_initial, c("zero", "estimate"))
+  forecast_variance <- match.arg(forecast_variance)
+  variance_df <- identical(forecast_variance, "df")
   optimizer <- match.arg(optimizer)
   bounds <- match.arg(bounds)
   boxcox_default <- is.null(boxcox)
@@ -413,8 +477,24 @@ ets <- function(y, u = NULL, model = NULL, h = NULL,
   }
   nu <- if (is.null(u)) 0L else ncol(u)
   outlier <- resolve_outlier(outlier, length(y))
+  # cml_initial = NULL: estimated initial conditions for the automatic
+  # selection identified by CML of a yearly series (frequency 1, no
+  # seasonality), the zero start otherwise (and always with outlier
+  # detection, which the estimated start doesn't support).
+  if (is.null(cml_initial)) {
+    yearly <- !is.na(ys$frequency) && ys$frequency == 1 && !trig &&
+      (is.null(seasonal_periods) || all(seasonal_periods <= 1))
+    cml_initial <- if (identify && method_ident == "CML" && yearly && outlier[1] == 0) "estimate" else "zero"
+  }
+  estimate_initial <- identical(cml_initial, "estimate")
   # An explicitly requested Box-Cox transform needs suitable data; the
   # default one is simply skipped when the data can't take it.
+  # Too short a series to estimate lambda (fewer than two seasonal periods,
+  # the largest one, or 1 without seasonality): no transform
+  if (boxcox %in% c("auto", "loglevel") &&
+      sum(!is.na(y)) < 2 * (if (length(seasonal_periods)) max(round(seasonal_periods)) else 1)) {
+    boxcox <- "none"
+  }
   if (boxcox_default && boxcox_needs_positive(y, boxcox, boxcox_lambda)) boxcox <- "none"
   check_boxcox_data(y, boxcox, boxcox_lambda)
   if (!is.null(model) && !is.character(model) && !all(is.na(model))) {
@@ -464,7 +544,9 @@ ets <- function(y, u = NULL, model = NULL, h = NULL,
                     components = decompose, arma = arma, arma_auto = arma_auto,
                     arma_max = arma_max_trig, arma_criterion = info_criterion,
                     min_abs_tstat = min_abs_tstat,
-                    cycles = harm$cycles, harmonics_of = seasonal_periods)
+                    cycles = harm$cycles, harmonics_of = seasonal_periods,
+                    ident_method = method_ident, estimate_initial = estimate_initial,
+                    forecast_variance_df = variance_df)
     fit <- ets_set_harmonics(fit, fit$cycle_selection)
     fit$auto <- NULL
     fit$outlier <- outlier
@@ -500,7 +582,9 @@ ets <- function(y, u = NULL, model = NULL, h = NULL,
                     seasonal_periods = if (multi) seasonal_periods else NULL,
                     components = decompose, arma = arma, arma_auto = arma_auto,
                     arma_max = if (arma_auto) resolve_arma_max(arma_max, period) else -1L,
-                    arma_criterion = info_criterion, min_abs_tstat = min_abs_tstat)
+                    arma_criterion = info_criterion, min_abs_tstat = min_abs_tstat,
+                    ident_method = method_ident, estimate_initial = estimate_initial,
+                    forecast_variance_df = variance_df)
     fit <- ets_set_harmonics(fit, NULL)
     fit$auto <- NULL
     fit$outlier <- outlier
@@ -533,7 +617,9 @@ ets <- function(y, u = NULL, model = NULL, h = NULL,
                      bounds = bounds, components = decompose && reuse, arma = arma,
                      arma_auto = arma_auto, arma_max = arma_max, min_abs_tstat = min_abs_tstat,
                      cycles = if (trig && !harm$auto) harm$cycles,
-                     harmonics_of = if (trig) seasonal_periods)
+                     harmonics_of = if (trig) seasonal_periods,
+                     ident_method = method_ident, damped_trend_on_log = damped_trend_on_log,
+                     estimate_initial = estimate_initial, forecast_variance_df = variance_df)
   lambda <- if (isTRUE(a$boxcox_applied)) a$boxcox_lambda else NA_real_
   best_is_trig <- ets_is_trig(a$best_code)
   # Only NA/AA/DA (second letter "A") carry a seasonal component at all --
@@ -555,7 +641,9 @@ ets <- function(y, u = NULL, model = NULL, h = NULL,
                     arma_max = arma_max, arma_criterion = info_criterion,
                     min_abs_tstat = min_abs_tstat,
                     cycles = if (best_is_trig) a$cycles,
-                    harmonics_of = if (best_is_trig) seasonal_periods)
+                    harmonics_of = if (best_is_trig) seasonal_periods,
+                    ident_method = method_ident, estimate_initial = estimate_initial,
+                    forecast_variance_df = variance_df)
   }
   fit <- ets_set_harmonics(fit, a$cycle_selection)
   label <- ets_display_label(a$best_code,
@@ -629,6 +717,19 @@ ets_fit_periods <- function(code, periods) {
 #' least squares.
 #'
 #' @param object A fit returned by \code{\link{ets}}.
+#' @param scale The scale of the components when the fit has a Box-Cox
+#'   transform: \code{"transformed"} (the default), the scale the model was
+#'   fitted on, where the components add up to the transformed series and,
+#'   if the transform did its job, the irregular is homoscedastic and the
+#'   seasonal pattern stable; or \code{"original"}, the scale of \code{y},
+#'   with the components taken back one after the other (in the order
+#'   level, inputs and outliers, seasonal components, irregular) so that
+#'   they still add up to \code{y}: the level is the inverse transform of
+#'   the level, each further column the change of the inverse transform
+#'   when it is added to those before it, the irregular what is left of
+#'   \code{y} (for the log, a seasonal column is the multiplicative seasonal
+#'   effect in units of \code{y}), and the slope the level's change over one
+#'   step. Without a transform both are the same.
 #' @param ... Not used.
 #'
 #' @return A matrix with one row per observation (a \code{ts}, \code{zoo} or
@@ -641,16 +742,17 @@ ets_fit_periods <- function(code, periods) {
 #'   that period's harmonics); \code{irregular}; and one column per input and
 #'   outlier (\code{input1}, ...). The slope is the level's increment, a
 #'   state rather than a part of the series: the other columns add up to
-#'   the series. Always on the original scale of \code{y}: with a Box-Cox
-#'   transform the components are taken back one after the other so that
-#'   they still add up to \code{y}. The irregular is \code{NA} at missing observations.
-#'   With ARMA errors, the irregular is the ARMA error (see \code{\link{ets}}).
+#'   the series (transformed or original, see \code{scale}). The irregular
+#'   is \code{NA} at missing observations. With ARMA errors, the irregular
+#'   is the ARMA error (see \code{\link{ets}}).
 #'
 #' @examples
 #' \donttest{
-#' fit <- ets(log(AirPassengers), model = "AA")     # fast: no decomposition
-#' comp <- components(fit)
+#' fit <- ets(AirPassengers, model = "AA", boxcox = "fixed",
+#'            boxcox_lambda = 0)                    # fast: no decomposition
+#' comp <- components(fit)                          # log scale
 #' head(comp)
+#' head(components(fit, scale = "original"))        # passengers
 #' fit$comp <- comp                                 # to keep it in the fit
 #' }
 #'
@@ -659,8 +761,13 @@ components <- function(object, ...) UseMethod("components")
 
 #' @rdname components
 #' @export
-components.tsengine_ets <- function(object, ...) {
-  if (!is.null(object$comp)) return(object$comp)
+components.tsengine_ets <- function(object, scale = c("transformed", "original"), ...) {
+  scale <- match.arg(scale)
+  if (!is.null(object$comp)) {
+    # fit$comp is on the model's scale
+    if (scale == "transformed" || is.na(object$boxcox_lambda)) return(object$comp)
+    return(present_components(undate_matrix(object$comp), object, scale))
+  }
   if (is.null(object$es_type) || is.null(object$y)) {
     stop("components() needs a fit returned by ets()")
   }
@@ -675,7 +782,7 @@ components.tsengine_ets <- function(object, ...) {
   fundamentals <- if (trig) as.numeric(object$seasonal_periods) else numeric(0)
   comp <- tsengine_etsComponents_cpp(as.numeric(y), object$es_type, periods,
                                      as.numeric(object$par), as.matrix(tfout), arma[1], arma[2], cycles, fundamentals)
-  present_components(comp, object)
+  present_components(comp, object, scale)
 }
 
 # Seasonal period encoded in an internal ES type code ("AA12" -> 12; a

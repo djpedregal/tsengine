@@ -78,7 +78,10 @@ struct HRResult {
                                // truncated-distributed-lag approximation when denOrder>0
                                // (NOT a {numerator, denominator} pair in that case -- see
                                // file comment)
-  double mean = 0.0;
+  double mean = 0.0;          // the regression's intercept c (includeMean), NOT the process mean
+  double impliedMean = 0.0;   // the process mean of w (includeMean): its sample mean, the value the
+                               // model's constant takes (a mean, or after differencing a drift's gain
+                               // times its step); also what the bias correction centres w on
 
   double sigma2 = 0.0; // regression residual sum of squares / nobsUsed
   int nParams = 0;     // total free coefficients (ar+ma+sar+sma+inputs+mean)

@@ -68,7 +68,9 @@ Rcpp::List tsengine_modelTF_cpp(Rcpp::NumericVector y,
                                 int infoCriterionRefN,
                                 Rcpp::Nullable<Rcpp::NumericVector> lower,
                                 Rcpp::Nullable<Rcpp::NumericVector> upper,
-                                bool analyticGradient) {
+                                bool analyticGradient,
+                                bool estimateInitial,
+                                bool forecastVarianceDf) {
   tf::ModelTFOptions opts;
   if (u.isNotNull()) opts.u = Rcpp::as<arma::mat>(u);
 
@@ -97,6 +99,8 @@ Rcpp::List tsengine_modelTF_cpp(Rcpp::NumericVector y,
   opts.optimizer = tsengine::parseOptimizer(optimizer);
   opts.infoCriterionRefN = infoCriterionRefN;
   opts.analyticGradient = analyticGradient;
+  opts.estimateInitial = estimateInitial;
+  opts.forecastVarianceDf = forecastVarianceDf;
   if (lower.isNotNull() || upper.isNotNull()) {
     std::vector<std::string> names = tf::parseModel(tf::resolveModelInput(opts.model)).paramNames;
     opts.lower = resolveBounds(lower, names, -arma::datum::inf, "lower");

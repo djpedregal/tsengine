@@ -4,6 +4,10 @@
 # one); see ?tf for the documentation of every argument. Not exported.
 # `analytic_gradient` (internal only): exact gradient of the conditional
 # objective instead of finite differences (tf::ModelTFOptions::analyticGradient).
+# `estimate_initial`: tf()'s cml_initial = "estimate"
+# (tf::ModelTFOptions::estimateInitial).
+# `forecast_variance_df`: tf()'s forecast_variance = "df"
+# (tf::ModelTFOptions::forecastVarianceDf).
 model_tf <- function(y, u = NULL,
                      model = "(1+p1*B)(1+p2*B12)/(1-B)(1-B12)",
                      h = 12,
@@ -13,7 +17,9 @@ model_tf <- function(y, u = NULL,
                      optimizer = c("trustregion", "armijo", "fletcher"),
                      info_criterion_ref_n = 0L,
                      lower = NULL, upper = NULL,
-                     analytic_gradient = TRUE) {
+                     analytic_gradient = TRUE,
+                     estimate_initial = FALSE,
+                     forecast_variance_df = TRUE) {
   method <- match.arg(method)
   optimizer <- match.arg(optimizer)
   y <- as.numeric(y)
@@ -43,7 +49,8 @@ model_tf <- function(y, u = NULL,
   res <- tsengine_modelTF_cpp(y, u, model_is_orders, model_strings, model_orders,
                               nf$empty, nf$is_count, nf$count, nf$future,
                               method, outlier, par0, optimizer, as.integer(info_criterion_ref_n),
-                              lower, upper, isTRUE(analytic_gradient))
+                              lower, upper, isTRUE(analytic_gradient), isTRUE(estimate_initial),
+                              isTRUE(forecast_variance_df))
   new_tsengine_fit(res)
 }
 

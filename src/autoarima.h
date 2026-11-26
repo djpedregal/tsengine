@@ -54,6 +54,17 @@ enum class BoxCoxMode { None, Fixed, Auto, LogLevelTest };
 // replacing the default.
 enum class DifferencingMethod { KPSS, GomezMaravall };
 
+// How the KPSS path decides the seasonal differences
+// (AutoArimaOptions::seasonalTest). SeasonalStrength (default): one
+// difference when the seasonal strength of an STL decomposition
+// (seasonalStrength(), stl.h: 1 - Var(R)/Var(S + R), seasonal window 11) of
+// the (Box-Cox transformed) series exceeds seasonalStrengthThreshold (0.64);
+// none with at most two periods of data or a constant series. Used with a
+// single seasonal period; with several, each factor falls back to
+// ARCoefficient. ARCoefficient: nsdiffs()'s AR(s)-coefficient heuristic
+// (seasonalDiffThreshold).
+enum class SeasonalTest { SeasonalStrength, ARCoefficient };
+
 // Which information criterion the stepwise search compares candidates on
 // (AutoArimaOptions::infoCriterion) -- AIC/AICc/SBC/HQC are all always
 // computed and reported on the final fit regardless (TFResult::AIC/
@@ -142,11 +153,29 @@ struct AutoArimaOptions {
   std::vector<int> minSeasonalQ, maxSeasonalQ; // default per factor: 0, 2
   int minD = 0, maxD = 2;                                          // non-seasonal differencing (KPSS-driven above minD)
   std::vector<int> minSeasonalD, maxSeasonalD; // default per factor: 0, 1
+  // Seasonal differences decided by the caller (one per seasonal factor,
+  // clamped to minSeasonalD/maxSeasonalD), replacing seasonalTest below.
+  // Empty (the default): seasonalTest decides. Only the initial decision:
+  // the unit-root conversion after the search can still add one, within
+  // maxSeasonalD. Ignored by DifferencingMethod::GomezMaravall.
+  std::vector<int> fixedSeasonalD;
   int maxOrder = 5;                 // cap on p+q+sum(P_i)+sum(Q_i) during the stepwise search
 
   bool allowMean = true;            // consider an intercept when d+sum(D_i)==0
+  // Consider a drift when d+sum(D_i)==1: the constant term of the search
+  // (Candidate::mean, toggled like the intercept) is then the time index
+  // 1..T, which differences to a constant, and its future values are
+  // T+1..T+h. Off by default here so the robust and Gomez-Maravall
+  // procedures, which reuse these options and only know an intercept, are
+  // unchanged; tf() turns it on (allow_drift).
+  bool allowDrift = false;
   double kpssCritical05 = 0.463;    // KPSS level-stationarity 5% critical value (KPSS 1992, Table 1)
-  double seasonalDiffThreshold = 0.8; // AR(s)-coefficient threshold for the seasonal-differencing heuristic
+  // Seasonal differences on the KPSS path: see SeasonalTest. The robust
+  // procedure's rounds use ARCoefficient (robustIdentificationDefaults()).
+  SeasonalTest seasonalTest = SeasonalTest::SeasonalStrength;
+  double seasonalStrengthThreshold = 0.64; // SeasonalStrength: one difference above this strength
+  int seasonalStrengthWindow = 11;         // SeasonalStrength: STL seasonal window
+  double seasonalDiffThreshold = 0.8; // ARCoefficient: AR(s)-coefficient threshold of nsdiffs()
 
   // Which procedure decides d/D_i -- see DifferencingMethod's own doc
   // comment above. The gomez* fields below are passed straight through
@@ -181,8 +210,35 @@ struct AutoArimaOptions {
 
   // Estimation method of the final refit (and of the refit after the
   // significance pruning): "EML" or "CML", as ModelTFOptions::method. The
-  // search itself always scores by CML (or Hannan-Rissanen).
+  // search scores by exactSearchMaxN's rule below (or Hannan-Rissanen).
   std::string finalMethod = "EML";
+
+  // The final refit's ModelTFOptions::forecastVarianceDf (the forecast
+  // variance with its degrees-of-freedom correction).
+  bool forecastVarianceDf = true;
+
+  // Likelihood the ML search (identificationMethod == FullML) compares its
+  // candidates by. Exact ML when the series has at most exactSearchMaxN
+  // observations and no seasonal period above exactSearchMaxPeriod: every
+  // observation enters the likelihood, so every candidate (same d/D) is
+  // scored on the same sample, and the criteria count sigma^2 as a
+  // parameter (ModelTFOptions::criterionExtraParams). Conditional ML
+  // otherwise (cheaper on long series): each candidate loses its own
+  // initial observations and the candidates are then re-scored on their
+  // common trailing window. On short series (e.g. yearly, 14-40
+  // observations) the conditional scores chose larger models than the
+  // exact likelihood would (M3 yearly, 2026-11-17). 100 keeps nearly all of
+  // 150's gain at less than half its cost (M3: MASE 1.448 vs 1.443, and
+  // 1.468 conditional; CPU 162 s vs 368 s, and 72 s). 0: always conditional
+  // (the behaviour before 2026-11-17).
+  int exactSearchMaxN = 100;
+  // Largest seasonal period the exact search above applies to (any number
+  // of seasonal factors, each at most this). Longer periods (24, 52, 168)
+  // are conditional by default: the exact likelihood costs more there, but
+  // the conditional one loses a whole period of observations per seasonal
+  // AR order, which on weekly series of a few years is a large part of the
+  // sample.
+  int exactSearchMaxPeriod = 12;
 
   // Final significance pruning, after the stepwise search converges: for
   // each of the winning model's noise polynomials (AR, MA, and each
@@ -344,6 +400,9 @@ struct AutoArimaGMOptions {
   // (The differencing step's own fits, sec 7.3.2, stay exact ML.)
   std::string finalMethod = "EML";
 
+  // As AutoArimaOptions::forecastVarianceDf.
+  bool forecastVarianceDf = true;
+
   // Near-unit AR roots of the final fit become differences, as
   // AutoArimaOptions::unitRootDifferencing; without order bounds here, d
   // stays <= 2 and each D_i <= 1 (the book's universe). 0 disables it.
@@ -493,6 +552,17 @@ GomezDifferencingResult gomezDifferencing(const vec &y, const std::vector<int> &
 // see RobustAutoArimaOptions::engine's own doc comment below.
 enum class RobustIdentificationEngine { HK, GM };
 
+// AutoArimaOptions for the robust procedure's identification rounds: the
+// defaults except the conditional-ML search (exactSearchMaxN = 0) and the
+// AR(s)-coefficient seasonal heuristic (SeasonalTest::ARCoefficient), as
+// before those options existed (2026-11-17), whatever the interface.
+inline AutoArimaOptions robustIdentificationDefaults() {
+  AutoArimaOptions o;
+  o.exactSearchMaxN = 0;
+  o.seasonalTest = SeasonalTest::ARCoefficient;
+  return o;
+}
+
 // Options for modelTFautoRobust() below.
 struct RobustAutoArimaOptions {
   // Used for every modelTFauto() identification round (bounds,
@@ -501,8 +571,9 @@ struct RobustAutoArimaOptions {
   // round's airline model, so there's a single source of truth for it,
   // regardless of `engine` below. Its own h/fixedInputs are unused here
   // (modelTFautoRobust has its own h below, and this function doesn't
-  // support fixed TF inputs -- see file comment).
-  AutoArimaOptions identificationOptions;
+  // support fixed TF inputs -- see file comment). Starts from
+  // robustIdentificationDefaults().
+  AutoArimaOptions identificationOptions = robustIdentificationDefaults();
 
   // Which identification function runs each round -- HK (default,
   // unchanged behavior): modelTFauto()'s own Hyndman & Khandakar stepwise
@@ -559,6 +630,10 @@ struct RobustAutoArimaOptions {
   // with h = 0. The HK identification's finalMethod is CML in the rounds;
   // GM's is overridden with this method.
   std::string method = "EML";
+
+  // The returned fit's ModelTFOptions::forecastVarianceDf, as
+  // AutoArimaOptions::forecastVarianceDf.
+  bool forecastVarianceDf = true;
 };
 
 struct RobustAutoArimaResult {

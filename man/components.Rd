@@ -7,12 +7,26 @@
 \usage{
 components(object, ...)
 
-\method{components}{tsengine_ets}(object, ...)
+\method{components}{tsengine_ets}(object, scale = c("transformed", "original"), ...)
 }
 \arguments{
 \item{object}{A fit returned by \code{\link{ets}}.}
 
 \item{...}{Not used.}
+
+\item{scale}{The scale of the components when the fit has a Box-Cox
+transform: \code{"transformed"} (the default), the scale the model was
+fitted on, where the components add up to the transformed series and,
+if the transform did its job, the irregular is homoscedastic and the
+seasonal pattern stable; or \code{"original"}, the scale of \code{y},
+with the components taken back one after the other (in the order
+level, inputs and outliers, seasonal components, irregular) so that
+they still add up to \code{y}: the level is the inverse transform of
+the level, each further column the change of the inverse transform
+when it is added to those before it, the irregular what is left of
+\code{y} (for the log, a seasonal column is the multiplicative seasonal
+effect in units of \code{y}), and the slope the level's change over one
+step. Without a transform both are the same.}
 }
 \value{
 A matrix with one row per observation (a \code{ts}, \code{zoo} or
@@ -25,10 +39,9 @@ A matrix with one row per observation (a \code{ts}, \code{zoo} or
   that period's harmonics); \code{irregular}; and one column per input and
   outlier (\code{input1}, ...). The slope is the level's increment, a
   state rather than a part of the series: the other columns add up to
-  the series. Always on the original scale of \code{y}: with a Box-Cox
-  transform the components are taken back one after the other so that
-  they still add up to \code{y}. The irregular is \code{NA} at missing observations.
-  With ARMA errors, the irregular is the ARMA error (see \code{\link{ets}}).
+  the series (transformed or original, see \code{scale}). The irregular
+  is \code{NA} at missing observations. With ARMA errors, the irregular
+  is the ARMA error (see \code{\link{ets}}).
 }
 \description{
 The decomposition of a model fitted by \code{\link{ets}} into level,
@@ -45,9 +58,11 @@ least squares.
 }
 \examples{
 \donttest{
-fit <- ets(log(AirPassengers), model = "AA")     # fast: no decomposition
-comp <- components(fit)
+fit <- ets(AirPassengers, model = "AA", boxcox = "fixed",
+           boxcox_lambda = 0)                    # fast: no decomposition
+comp <- components(fit)                          # log scale
 head(comp)
+head(components(fit, scale = "original"))        # passengers
 fit$comp <- comp                                 # to keep it in the fit
 }
 

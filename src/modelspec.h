@@ -101,10 +101,18 @@ struct ModelSpec {
   // invertibilityPenalty() in auxtf.cpp); set from
   // ModelTFOptions::invertibilityWeight, 1 after parseModel().
   double invertibilityWeight = 1.0;
+  // Multiplies the exact likelihood's stationarity penalty (see
+  // stationarityPenalty() in auxtf.cpp); set from
+  // ModelTFOptions::stationarityWeight, 1 after parseModel().
+  double stationarityWeight = 1.0;
   // The exact likelihood by the square-root factorization instead of
   // Durbin-Levinson (ModelTFOptions::squareRootExact); false after
   // parseModel().
   bool squareRootExact = false;
+  // The conditional likelihood with its initial conditions estimated
+  // instead of zero (ModelTFOptions::estimateInitial); false after
+  // parseModel().
+  bool estimateInitial = false;
   // The noise model's factored form (ModelTFOptions::factoredNoise): when
   // set, the exact likelihood, criteria and forecasts use it; empty after
   // parseModel().

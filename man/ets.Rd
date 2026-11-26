@@ -10,6 +10,9 @@ ets(
   model = NULL,
   h = NULL,
   method = c("EML", "CML", "NONE"),
+  method_ident = c("CML", "EML"),
+  cml_initial = NULL,
+  forecast_variance = c("df", "ml"),
   outlier = 0,
   par0 = NULL,
   optimizer = c("trustregion", "armijo", "fletcher"),
@@ -24,6 +27,7 @@ ets(
   arma = NULL,
   arma_max = NULL,
   min_abs_tstat = 1.5,
+  damped_trend_on_log = TRUE,
   level = c(80, 95),
   biasadj = FALSE,
   fast = TRUE
@@ -93,7 +97,52 @@ an explicit \code{model}). When not given, \code{"EML"}, except with
 several seasonal periods (see \code{seasonal_periods}), where it is
 \code{"CML"}; pass \code{method = "EML"} to estimate those by exact
 maximum likelihood. The trigonometric types default to \code{"EML"}
-always.}
+always. In automatic mode \code{method} estimates only the selected
+model; the selection itself is estimated by \code{method_ident}.}
+
+\item{method_ident}{How the identification is estimated: the automatic
+selection of the type (every candidate) and, with \code{arma = "auto"},
+the identification of the ARMA orders (the white-noise fit whose
+residuals Hannan-Rissanen reads, and its comparison with the ARMA
+fit). \code{"CML"} (the default): conditional maximum likelihood, the
+candidates compared by the criteria of their conditional residuals;
+\code{"EML"}: exact maximum likelihood, the candidates compared by the
+criteria of the exact likelihood (slower). Either way the candidates
+are compared on a common sample size, and the model identified is then
+estimated by \code{method}. A candidate whose reduced form is
+non-invertible is left out, except, with \code{"EML"}, a seasonal type
+whose seasonal parameter ends on its lower bound (a fixed seasonal
+pattern, which the exact likelihood estimates). With \code{bounds =
+"usual"}, \code{"AA"} is also left out when its \code{slope} ends on its
+upper bound (\code{slope = level}): its trend would follow every ramp
+within the seasonal period. With trigonometric seasonality the
+selection of the type and of the cycles is always by exact maximum
+likelihood (the conditional criteria can't rank these types);
+\code{method_ident} then applies to the ARMA identification only.}
+
+\item{cml_initial}{How the conditional likelihood starts (\code{method} or
+\code{method_ident} \code{"CML"}, and the conditional stage of
+\code{"EML"}). \code{"zero"}: the values before the sample are zero and
+the first observations are lost to the differences; with the
+parameters near the unit-root boundary (a nearly fixed trend or
+seasonal pattern) that start lasts the whole sample. \code{"estimate"}:
+they are estimated by least squares, concentrated out (for an ES type,
+its initial states: level, slope, seasonal), over the whole sample, and
+counted as parameters by the criteria; not with outlier detection.
+\code{NULL} (the default): \code{"estimate"} for the automatic selection
+(\code{model = NULL}) identified by \code{"CML"} of a yearly series
+(\code{y} with frequency 1 -- a \code{ts} or yearly dates -- and no
+seasonal periods), without outlier detection; \code{"zero"} otherwise
+(a plain vector has no frequency). On short yearly series the zero
+start favours reactive slopes, which extrapolate poorly.}
+
+\item{forecast_variance}{The innovation variance behind the forecast
+standard deviations and intervals, as in \code{\link{tf}}: \code{"df"}
+(the default) with the degrees-of-freedom correction
+\eqn{\sigma^2 n/(n - k)}, \eqn{k} the estimated parameters (those at a
+bound included) plus the initial states estimated with
+\code{cml_initial = "estimate"} in a conditional fit;
+\code{"ml"} without it. Only the forecast variance changes.}
 
 \item{outlier}{Automatic outlier detection vector, same as in
 \code{\link{tf}} (\code{0}, the default, disables it; \code{TRUE}
@@ -150,15 +199,20 @@ seasonality) or \code{"loglevel"} (logs or levels, \eqn{\lambda = 0} or
 seasonal period, as in \code{\link{tf}}; see \code{\link{log_level_test}};
 the ES type is then selected on that scale). With trigonometric
 seasonality the period is \code{seasonal_periods} (or the series' own),
-rounded. \code{NULL} (the default)
+rounded. With \code{"auto"} or \code{"loglevel"}, a series with fewer
+than \eqn{2m} observations (\eqn{m} the largest seasonal period, or 1
+without seasonality) is too short to estimate lambda and is not
+transformed (\code{boxcox_lambda} \code{NA}). \code{NULL} (the default)
 is \code{"auto"}; pass \code{boxcox = "none"} for no transform. Every transform but \code{"none"} and a fixed
 \code{boxcox_lambda} of 1 needs positive data (zeros are allowed only
 for a fixed lambda above 0): requesting one for other data is an error,
 while the default is simply not applied. The forecasts (\code{py}, \code{stdpy}, \code{lower},
-\code{upper}), \code{y0} and the decomposition (\code{comp},
-\code{\link{components}}) are returned on the original scale; the
-model itself (\code{par}, \code{covpar}, \code{e}, \code{tfout}, the
-table, the information criteria) stays on the transformed scale.}
+\code{upper}) and \code{y0} are returned on the original scale; the
+model itself (\code{par}, \code{covpar}, \code{residuals}, \code{tfout},
+the table, the information criteria) and the decomposition
+(\code{comp}, and \code{\link{components}} by default) stay on the
+transformed scale (\code{components(fit, scale = "original")} takes the
+decomposition back).}
 
 \item{boxcox_lambda}{Lambda for \code{boxcox = "fixed"}.}
 
@@ -213,6 +267,14 @@ keeps the identified orders. The outcome is in
 \code{arma_identification} (\code{pruned}, and \code{pruned_from}, the
 orders before).}
 
+\item{damped_trend_on_log}{Automatic type selection on the log scale
+(a Box-Cox \eqn{\lambda} of exactly 0, given or selected): \code{TRUE}
+(the default) leaves the types with an undamped trend (\code{"AN"},
+\code{"AA"} and the trigonometric \code{"AT"}) out of the candidates,
+since an additive trend on the logs is an exponential trend on the
+original scale; the damped types still compete. \code{FALSE}: every
+type. A given \code{model} is never affected.}
+
 \item{fast}{Fast mode (the default): only the model and its forecasts,
 without the decomposition (\code{comp} is \code{NULL}); \code{FALSE}
 also computes \code{comp}. Automatic type
@@ -243,8 +305,9 @@ An object of class \code{"tsengine_ets"}, a list with components:
       the trigonometric types the sum of that period's harmonics),
       \code{irregular}, plus one
       column per transfer-function input and outlier (see
-      \code{\link{components}}). On the original scale of \code{y} and
-      dated like \code{y}, in its own type.
+      \code{\link{components}}). On the model's (transformed) scale, as
+      \code{components(fit)} by default, and dated like \code{y}, in its
+      own type.
       The irregular is \code{NA} at missing observations.}
     \item{tfout}{The contribution of each input and outlier, one column
       each, on the scale of the model.}
@@ -316,7 +379,8 @@ When \code{model} is given, that ES type is estimated. When \code{model}
 is \code{NULL} (the default) -- or its first element is \code{NA} -- the
 ES type is selected automatically first, and the selected type is then
 estimated exactly as if it had been given (so \code{method},
-\code{outlier} and \code{h} apply to it as usual).
+\code{outlier} and \code{h} apply to it as usual). The selection is
+estimated by \code{method_ident}, not by \code{method}.
 }
 \examples{
 \donttest{

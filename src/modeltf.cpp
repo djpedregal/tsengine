@@ -279,6 +279,14 @@ vec parma(const vec &xIn, const Poly &bIn, const Poly &aIn, int nofs, const vec 
   if (a.is_empty()) a = Poly({0.0});
   if (b.is_empty()) b = Poly({0.0});
   int n = (int)xIn.n_elem, p = (int)a.n_elem, q = (int)b.n_elem;
+  if (nofs <= 0) return vec();
+  // Fewer residuals than MA lags (a short series whose conditional fit
+  // loses most of it, e.g. 12 residuals of 37 monthly observations with an
+  // MA of order 12 from a seasonal difference): the ones before the sample
+  // are zero, as the conditional likelihood takes them (it threw before,
+  // 2026-11-18).
+  vec eAll = eIn;
+  if ((int)eAll.n_elem < q) eAll = arma::join_cols(vec(q - (int)eAll.n_elem, arma::fill::zeros), eAll);
   vec x(n + nofs, arma::fill::zeros);
   x.subvec(0, n - 1) = xIn;
   for (int i = 1; i <= nofs; ++i) {
@@ -286,7 +294,7 @@ vec parma(const vec &xIn, const Poly &bIn, const Poly &aIn, int nofs, const vec 
     double val = -arma::dot(a, arma::flipud(seg));
     if (i <= q) {
       Poly bsub = b.subvec(i - 1, q - 1);
-      vec eseg = eIn.subvec(eIn.n_elem + i - q - 1, eIn.n_elem - 1);
+      vec eseg = eAll.subvec(eAll.n_elem + i - q - 1, eAll.n_elem - 1);
       val += arma::dot(bsub, arma::flipud(eseg));
     }
     x(n + i - 1) = val;
@@ -306,6 +314,10 @@ vec parmax(const mat &xIn, const mat &b, const Poly &aIn, const Poly &cIn, const
   int nfor = (int)nofs.n_rows;
   int p = (int)a.n_elem, q = (int)c.n_elem;
   int border = Nu > 0 ? (int)b.n_cols : 0;
+  if (nfor <= 0) return vec();
+  // fewer residuals than MA lags: zeros before the sample, as in parma()
+  vec eAll = eIn;
+  if ((int)eAll.n_elem < q) eAll = arma::join_cols(vec(q - (int)eAll.n_elem, arma::fill::zeros), eAll);
   mat x(n + nfor, Nu + 1, arma::fill::zeros);
   x.rows(0, n - 1) = xIn;
   if (Nu > 0) x.submat(n, 1, n + nfor - 1, Nu) = nofs;
@@ -319,7 +331,7 @@ vec parmax(const mat &xIn, const mat &b, const Poly &aIn, const Poly &cIn, const
     }
     if (i <= q) {
       Poly csub = c.subvec(i - 1, q - 1);
-      vec eseg = eIn.subvec(eIn.n_elem + i - q - 1, eIn.n_elem - 1);
+      vec eseg = eAll.subvec(eAll.n_elem + i - q - 1, eAll.n_elem - 1);
       val += arma::dot(csub, arma::flipud(eseg));
     }
     x(n + i - 1, 0) = val;
@@ -364,7 +376,9 @@ double objFunImpl(vec &x, void *inputs) {
 vec gradFunImpl(vec &x, void *inputs, double /*obj0*/, int &nFuns) {
   auto *c = (ObjContext *)inputs;
   if (c->analytic && c->inicondU->is_empty()) {
-    if (c->back == 0) {
+    // (with estimated initial conditions the conditional objective has no
+    // analytic gradient: central differences below)
+    if (c->back == 0 && !c->spec->estimateInitial) {
       nFuns += 2; // about the cost of two evaluations
       return auxTFgradCML(x, *c->y, *c->u, *c->spec, *c->nans, *c->diffOp).grad;
     }
@@ -554,8 +568,15 @@ TFResult modelTF0(const TFCallArgs &argsIn) {
 
   ModelSpec spec = parseModel(model);
   spec.invertibilityWeight = args.invertibilityWeight;
+  spec.stationarityWeight = args.stationarityWeight;
   spec.squareRootExact = args.squareRootExact;
   spec.factoredNoise = args.factoredNoise;
+  spec.estimateInitial = args.estimateInitial;
+  // (outlier detection maps the conditional residuals to observations by
+  // the differenced sample's alignment, which estimated initial conditions
+  // don't keep)
+  if (args.estimateInitial && outlierVec(0) > 0)
+    throw std::invalid_argument("modelTF: estimated initial conditions (estimateInitial) are not available with outlier detection");
   int npar = spec.nPar();
 
   bool par0WasEmpty = args.par0.is_empty();
@@ -661,9 +682,22 @@ TFResult modelTF0(const TFCallArgs &argsIn) {
       method = (back == 0) ? "conditional" : "exact";
       ObjContext ctx{&spec, &y, &u, 0, &nans, 0, &spec.diffOperator, &emptyIcond, args.analyticGradient, &constCode};
       mat cmlHess;
+      const vec parStart = par;
       obj = runOptimizer(args.optimizer, ctx, par, iH, convFlag, grad, constCode, constBounds, mat(), &cmlHess);
       const double M = (double)ly - (double)spec.diffOperator.n_elem + 1.0;
-      if (back < 0 && !cmlHess.is_empty() && std::isfinite(obj) && obj > 0 && !checkUnitRoots(spec.components[0], par).first)
+      // Conditional estimates with an AR root inside the unit circle (the
+      // conditional likelihood doesn't constrain it) are no seed for the
+      // exact stage: outside the stationary region its objective has spurious
+      // minima (stationarityPenalty() in auxtf.cpp), and from such a seed it
+      // stayed there (M4 Y16171: AR -1.59 and MA 1.87 here, then AR -14525
+      // and intervals of 1e28). It starts from the conditional stage's own
+      // start instead, as when there is no conditional stage (only for the
+      // AR: see noiseARRootsInside()).
+      // (ModelTFOptions::stationarityWeight; 0 = always from the estimates.)
+      bool restartExact = back < 0 && spec.stationarityWeight > 0 && noiseARRootsInside(spec, par);
+      if (restartExact) par = parStart;
+      if (back < 0 && !restartExact && !cmlHess.is_empty() && std::isfinite(obj) && obj > 0 &&
+          !checkUnitRoots(spec.components[0], par).first)
         emlHess0 = (M / obj) * cmlHess;
       lastHess = cmlHess;
       // (With exactAtEnd the final exact refit replaces this fit's covpar.)
@@ -793,7 +827,15 @@ TFResult modelTF0(const TFCallArgs &argsIn) {
       }
     }
   }
-  const bool exactCrit = method == "exact" || args.exactCriteria;
+  // A model with nothing to estimate (e.g. ARIMA(0,1,0), only differences)
+  // skips the estimation, so `method` stays "none": with the exact method
+  // requested (back < 0) its criteria are exact too. They used to be the
+  // conditional ones, over one observation fewer than the exact likelihood
+  // of every other candidate (n - d - 1 instead of n - d), which made the
+  // auto-ARIMA search re-score all of them on that shorter window and, on
+  // short series, drop a drift the exact likelihood favours (M1 yearly,
+  // 2026-11-17).
+  const bool exactCrit = method == "exact" || args.exactCriteria || (method == "none" && back < 0);
   // The exact likelihood's prediction errors and their variances, for the
   // criteria (exact method or exactCriteria, unless the factored form gave
   // them) and for TFResult::innovations, which every reported fit (args.out)
@@ -840,6 +882,18 @@ TFResult modelTF0(const TFCallArgs &argsIn) {
   if (exactCrit && !factoredCrit && !exD.is_empty()) {
     critE = exE;
     critD = exD;
+  }
+  // The exact likelihood's innovation variance over the whole sample (gaps
+  // left out), for the forecast standard deviations of an exact fit (see
+  // TFResult::sigma2Exact).
+  double sigma2Exact = arma::datum::nan;
+  double sigma2ExactN = 0;
+  if (!exD.is_empty()) {
+    const arma::uvec fin = arma::find_finite(exE);
+    if (fin.n_elem > 0) {
+      sigma2Exact = arma::mean(arma::square(exE.elem(fin)) / exD.elem(fin));
+      sigma2ExactN = (double)fin.n_elem;
+    }
   }
   // TFResult::innovations: e_t / sqrt(D_t). With the factored form (which
   // takes precedence over both for the likelihood) only where Durbin-
@@ -890,8 +944,19 @@ TFResult modelTF0(const TFCallArgs &argsIn) {
     ldsigma = std::log(SIGMA) + (Nnan > 0 ? arma::mean(arma::log(Dw)) : 0.0);
   }
   // parameters counted by the criteria (TFCallArgs::criterionExtraParams:
-  // only when estimating, npar being 0 otherwise)
-  const double kc = npar + (npar > 0 ? args.criterionExtraParams : 0);
+  // only in a fit that estimates, npar being 0 otherwise -- also when the
+  // model has no free parameter, e.g. ARIMA(0,1,0), so that sigma^2 counted
+  // this way weighs on it as on every other candidate of the auto-ARIMA
+  // search; it used to count only with npar > 0)
+  // With conditional criteria from residuals with estimated initial
+  // conditions (ModelTFOptions::estimateInitial), those r count as
+  // parameters too, by the same rule (TFResult::initialParams).
+  int initialParams = 0;
+  if (spec.estimateInitial && critD.is_empty() && !factoredCrit) {
+    auto polysAt = evaluatePolys(spec, par);
+    initialParams = (int)initialConditionCount(polysAt[0].first, polysAt[0].second);
+  }
+  const double kc = npar + (args.estimate ? args.criterionExtraParams + initialParams : 0);
   double AIC = ldsigma + 2.0 * kc / Nnan;
   // AICc (Hurvich & Tsai 1989): the standard finite-sample correction is
   // AICc_full = AIC_full + 2k(k+1)/(N-k-1) for the usual (non-per-
@@ -1127,10 +1192,13 @@ TFResult modelTF0(const TFCallArgs &argsIn) {
       rec.fixedValues = args.fixedValues;
       rec.analyticGradient = args.analyticGradient;
       rec.invertibilityWeight = args.invertibilityWeight;
+      rec.stationarityWeight = args.stationarityWeight;
       rec.squareRootExact = args.squareRootExact;
+      rec.estimateInitial = args.estimateInitial;
       rec.factoredNoise = args.factoredNoise;
       rec.exactCriteria = args.exactCriteria;
       rec.criterionExtraParams = args.criterionExtraParams;
+      rec.forecastVarianceDf = args.forecastVarianceDf;
       TFResult recRes = modelTF0(rec);
       e = recRes.e;
       par = recRes.par;
@@ -1303,8 +1371,13 @@ TFResult modelTF0(const TFCallArgs &argsIn) {
   result.obj = obj;
   result.infoN = Nnan;
   result.innovations = innovations;
+  result.sigma2Exact = sigma2Exact;
+  result.sigma2ExactN = sigma2ExactN;
+  result.initialParams = initialParams;
   result.table = tbl.str();
   if (reEstimated) {
+    result.sigma2Exact = recFinal.sigma2Exact;
+    result.sigma2ExactN = recFinal.sigma2ExactN;
     // The final refit's, NaN at this series' missing observations (a
     // conditional refit runs on the gap-filled series)
     result.innovations = recFinal.innovations;
@@ -1345,10 +1418,16 @@ TFResult modelTF0(const TFCallArgs &argsIn) {
 
   // --- Forecasting (deterministic-inputs / plain-ARIMA-count paths only;
   // stochastic-input forecasting is out of scope).
+  int nfor = 0;
   if (!args.nofs.empty) {
-    int nfor;
     if (args.nofs.isCount) nfor = (NuIni < 1) ? (int)std::round(args.nofs.count) : 1;
     else nfor = (int)args.nofs.futureInputs.n_rows;
+  }
+  // A count of 0 steps (the identification's internal refits ask for it)
+  // means no forecasts, as an empty horizon: the conditional forecast
+  // (parma) can't take 0 steps (it threw on the CML refits of a short
+  // series, 2026-11-18).
+  if (nfor > 0) {
 
     // Nu > NuIni exactly when outlier detection appended dummy-regressor
     // columns (noutliers>0 -- Nu stays == NuIni otherwise, whether outlier
@@ -1378,6 +1457,21 @@ TFResult modelTF0(const TFCallArgs &argsIn) {
     // are in the model), never forget those initial conditions.
     bool exactForecast = (method == "exact");
     double sqrtSigma2 = arma::datum::nan; // the exact innovation variance (squareRootExact)
+    // ModelTFOptions::forecastVarianceDf: k = the estimated parameters
+    // (outlier terms included; those held at a bound count too, as in the
+    // criteria) plus, for a conditional fit with estimateInitial, the r
+    // estimated initial conditions (counted here: TFResult::initialParams
+    // is 0 when the criteria are exact); dfScale(n, k) = n / (n - k), 1 if
+    // off or n <= k.
+    double kdf = 0;
+    if (runEstimation) {
+      kdf = (double)finalSpec.nPar();
+      if (args.estimateInitial && !exactForecast)
+        kdf += (double)initialConditionCount(finalPolys[0].first, finalPolys[0].second);
+    }
+    auto dfScale = [&](double n, double k) {
+      return (args.forecastVarianceDf && n - k > 0) ? n / (n - k) : 1.0;
+    };
     // With the factored form (ModelTFOptions::factoredNoise): the noise
     // forecasts and psi weights from its sections, on the undifferenced
     // noise (integrating the forecasts through the expanded 1/Delta would
@@ -1395,7 +1489,8 @@ TFResult modelTF0(const TFCallArgs &argsIn) {
             pyF += z.subvec(ly, ly + nfor - 1);
           }
           result.py = pyF;
-          result.stdpy = arma::sqrt(fo.S / (double)fo.M * arma::cumsum(fo.psi % fo.psi));
+          result.stdpy = arma::sqrt(fo.S / (double)fo.M * dfScale((double)fo.M, kdf) *
+                                    arma::cumsum(fo.psi % fo.psi));
           factoredDone = true;
         }
       }
@@ -1433,7 +1528,7 @@ TFResult modelTF0(const TFCallArgs &argsIn) {
           ArmaSqrtOut sq = armaExactSqrt(w, finalPolys[0].first, ar, nfor);
           bool levinson = exactObjectivesAgree(armaExactLevinson(w, finalPolys[0].first, ar), sq.obj);
           pee = (levinson || !sq.ok) ? exactArmaForecast(w, finalPolys[0].first, ar, nfor) : sq.forecast;
-          if (sq.ok) sqrtSigma2 = sq.S / (double)w.n_elem;
+          if (sq.ok) sqrtSigma2 = sq.S / (double)w.n_elem * dfScale((double)w.n_elem, kdf);
         } else {
           pee = exactArmaForecast(w, finalPolys[0].first, ar, nfor);
         }
@@ -1447,7 +1542,28 @@ TFResult modelTF0(const TFCallArgs &argsIn) {
     }
     if (!factoredDone) {
       vec piResp = arma2tsi(finalPolys[0].second, finalPolys[0].first, nfor);
-      result.stdpy = arma::sqrt((std::isfinite(sqrtSigma2) ? sqrtSigma2 : nancov(e)) * arma::cumsum(piResp % piResp));
+      // The innovation variance: the exact likelihood's for an exact fit (the
+      // square root's, else Durbin-Levinson's), the conditional residuals'
+      // otherwise. Those start from a zero presample and, with an MA root
+      // near the unit circle, keep that start for the whole sample: an
+      // exact damped-trend fit on logs with level = slope = 0.011
+      // (MA roots of modulus 0.982, 78 monthly observations) had residuals
+      // from 3.8 up to 14, still 5 at the end, a variance of 76.5 against
+      // the exact 0.30, and forecast standard deviations 16 times too wide.
+      // Each with its degrees-of-freedom correction (forecastVarianceDf; the
+      // square root's above): over the M innovations of the exact
+      // decomposition, or the conditional residuals' centred variance, whose
+      // n - 1 already counts one parameter (the mean).
+      double s2 = nancov(e);
+      if (std::isfinite(sqrtSigma2)) s2 = sqrtSigma2;
+      else if (exactForecast && std::isfinite(result.sigma2Exact))
+        s2 = result.sigma2Exact * dfScale(result.sigma2ExactN, kdf);
+      else if (args.forecastVarianceDf && std::isfinite(s2)) {
+        const double ne = (double)arma::uvec(arma::find_finite(e)).n_elem;
+        const double k = std::max(kdf, 1.0);
+        if (ne - k > 0) s2 *= (ne - 1.0) / (ne - k);
+      }
+      result.stdpy = arma::sqrt(s2 * arma::cumsum(piResp % piResp));
     }
   }
 
@@ -1501,10 +1617,13 @@ TFResult modelTF(const vec &y, const ModelTFOptions &opts) {
   args.conditionalFirst = opts.conditionalFirst;
   args.analyticGradient = opts.analyticGradient;
   args.invertibilityWeight = opts.invertibilityWeight;
+  args.stationarityWeight = opts.stationarityWeight;
   args.squareRootExact = opts.squareRootExact;
+  args.estimateInitial = opts.estimateInitial;
   args.factoredNoise = opts.factoredNoise;
   args.exactCriteria = opts.exactCriteria;
   args.criterionExtraParams = std::max(0, opts.criterionExtraParams);
+  args.forecastVarianceDf = opts.forecastVarianceDf;
   std::string m = opts.method;
   std::transform(m.begin(), m.end(), m.begin(), ::tolower);
   if (m == "eml") args.back = -1;

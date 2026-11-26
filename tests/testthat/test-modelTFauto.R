@@ -229,8 +229,14 @@ test_that("near-unit AR roots of the searched model become differences", {
   expect_true(fit$unit_roots_differenced)
   expect_equal(fit$noise_orders, c(0, 1, 1, 0, 1, 1, 12))
   expect_false(fit$include_mean)
-  # seasonal factor: (1,0,0)(2,0,0) with a near-unit seasonal AR root
-  r <- model_tf_auto(as.numeric(USAccDeaths), 12, h = 0, identification_method = "HR")
+  # seasonal factor: (1,0,0)(2,0,0) with a near-unit seasonal AR root, when
+  # the AR(s) heuristic leaves D = 0 (the seasonal-strength test, the
+  # default, already takes D = 1 here: nothing to convert). Without a mean:
+  # with one the search ends in (1,0,0)(1,0,0) + mean, no near-unit root, as
+  # the ML search does (until HR's mean was fixed, every HR candidate with a
+  # mean lost here, so the mean didn't matter)
+  r <- model_tf_auto(as.numeric(USAccDeaths), 12, h = 0, identification_method = "HR", seasonal_test = "ar",
+                     allow_mean = FALSE)
   expect_true(r$unit_roots_differenced)
   expect_equal(r$noise_orders, c(1, 0, 0, 1, 1, 0, 12))
   # nothing to convert

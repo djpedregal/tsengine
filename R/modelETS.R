@@ -10,8 +10,11 @@
 # "NT"/"AT"/"DT", one smoothing parameter each (required for these types);
 # cycles: its cycle periods, each a harmonic of one of them (NULL: selected
 # among those harmonics); exact_criteria: criteria from the exact
-# likelihood also for "CML"/"NONE"). Returns a "tsengine_ets" object. Not
-# exported.
+# likelihood also for "CML"/"NONE"; ident_method: how arma_auto's
+# identification fits are estimated and compared, see ets()'s
+# method_ident; estimate_initial: ets()'s cml_initial = "estimate";
+# forecast_variance_df: ets()'s forecast_variance = "df").
+# Returns a "tsengine_ets" object. Not exported.
 model_ets <- function(y, u = NULL,
                       model = "AA12",
                       h = 12,
@@ -30,8 +33,12 @@ model_ets <- function(y, u = NULL,
                       cycles = NULL,
                       harmonics_of = NULL,
                       exact_criteria = FALSE,
-                      min_abs_tstat = 1.5) {
+                      min_abs_tstat = 1.5,
+                      ident_method = c("CML", "EML"),
+                      estimate_initial = FALSE,
+                      forecast_variance_df = TRUE) {
   arma_criterion <- match.arg(arma_criterion)
+  ident_method <- match.arg(ident_method)
   cycles <- if (is.null(cycles)) numeric(0) else as.numeric(cycles)
   harmonics_of <- if (is.null(harmonics_of)) numeric(0) else as.numeric(harmonics_of)
   method <- match.arg(method)
@@ -57,6 +64,7 @@ model_ets <- function(y, u = NULL,
                                as.integer(info_criterion_ref_n), bounds, seasonal_periods,
                                isTRUE(components), as.integer(arma[1]), as.integer(arma[2]),
                                isTRUE(arma_auto), as.integer(arma_max), arma_criterion, cycles,
-                               harmonics_of, isTRUE(exact_criteria), as.numeric(min_abs_tstat))
+                               harmonics_of, isTRUE(exact_criteria), as.numeric(min_abs_tstat),
+                               ident_method, isTRUE(estimate_initial), isTRUE(forecast_variance_df))
   new_tsengine_ets(res)
 }

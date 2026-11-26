@@ -70,9 +70,9 @@ bool outsideUnitCircle(const Poly &c) {
 // returns). Roots are only computed for a factor that fails the O(d^2)
 // test. `grad`, if given, gets the penalty's gradient added: d log|r| =
 // Re(dr / r), dr = -(sum_j dc_j r^j) / c'(r).
-double invertibilityPenalty(const ModelSpec &spec, const vec &x, double kappa, vec *grad) {
+double rootsInsidePenalty(const std::vector<Factor> &factors, const vec &x, double kappa, vec *grad) {
   double pen = 0.0;
-  for (const Factor &fac : spec.components[0].numerator.factors) {
+  for (const Factor &fac : factors) {
     if (fac.isNumeric()) continue;
     Poly c = fac.evaluate(x);
     if (outsideUnitCircle(c)) continue;
@@ -110,9 +110,38 @@ double invertibilityPenalty(const ModelSpec &spec, const vec &x, double kappa, v
   return pen;
 }
 
+double invertibilityPenalty(const ModelSpec &spec, const vec &x, double kappa, vec *grad) {
+  return rootsInsidePenalty(spec.components[0].numerator.factors, x, kappa, grad);
+}
+
+// The same penalty on the noise denominator's factors that have parameters
+// (the AR side; the differencing factors are numeric and skipped), zero in
+// the stationary region. Outside it the exact objective is not a
+// likelihood: a non-stationary AR part has no stationary autocovariances,
+// noiseAutocovariances() keeps a truncated impulse response, and the
+// objective computed from it has spurious minima where the residual
+// variance collapses (ARIMA(1,1,1) + drift on M4 Y16171: -2 log L 337.22 at
+// AR -14525, a residual variance of 1e-152, against 337.05 at the
+// stationary optimum, AR -0.36), which the optimizer reached from a
+// non-stationary seed and never left, with forecast intervals growing as
+// AR^h. ModelSpec::stationarityWeight multiplies it (0: off).
+double stationarityPenalty(const ModelSpec &spec, const vec &x, double kappa, vec *grad) {
+  return rootsInsidePenalty(spec.components[0].denominator.factors, x, kappa, grad);
+}
+
 // The penalty scale: a mirror root at 1/1.36 costs ~10 per observation, far
 // above any likelihood difference.
 double invertibilityKappa(arma::uword M) { return 100.0 * (double)M; }
+
+// Every factor with parameters of `factors` has its roots outside the unit
+// circle (the O(d^2) Schur-Cohn test, outsideUnitCircle()).
+bool factorsOutside(const std::vector<Factor> &factors, const vec &x) {
+  for (const Factor &fac : factors) {
+    if (fac.isNumeric()) continue;
+    if (!outsideUnitCircle(fac.evaluate(x))) return false;
+  }
+  return true;
+}
 
 using cx = std::complex<double>;
 
@@ -272,6 +301,35 @@ vec noiseSeries(const vec &y, const mat &u, const std::vector<std::pair<Poly, Po
   vec n = y;
   for (arma::uword i = 1; i < polys.size() && i <= u.n_cols; ++i) n -= filterSignal(polys[i].first, polys[i].second, u.col(i - 1));
   return n;
+}
+
+arma::uword initialConditionCount(const Poly &num, const Poly &den) {
+  const arma::uword len = std::max(num.n_elem, den.n_elem);
+  return len > 0 ? len - 1 : 0;
+}
+
+vec residualsEstimatedInitial(const vec &n, const Poly &num, const Poly &den) {
+  // den(B) n_t = num(B) e_t, t = 1..N: from a zero start e0 = (den/num)(B) n;
+  // any start adds to the right-hand side an arbitrary vector at t = 1..r
+  // (r = max(deg den, deg num), the terms that reach before the sample), so
+  // to e0 a combination of the impulse response h of 1/num started at
+  // t = 1..r. H is lower triangular with h_0 = 1 on its diagonal: full
+  // column rank.
+  const arma::uword N = n.n_elem;
+  const arma::uword r = initialConditionCount(num, den);
+  vec e0 = filterSignal(den, num, n);
+  if (r == 0) return e0;
+  if (N <= r)
+    throw std::invalid_argument("modelTF: estimating the initial conditions needs more observations (" +
+                                std::to_string(N) + ") than initial conditions (" + std::to_string(r) + ")");
+  vec impulse(N, arma::fill::zeros);
+  impulse(0) = 1.0;
+  const vec h = filterSignal(Poly({1.0}), num, impulse);
+  mat H(N, r, arma::fill::zeros);
+  for (arma::uword k = 0; k < r; ++k) H.col(k).subvec(k, N - 1) = h.head(N - k);
+  vec c;
+  if (!arma::solve(c, H, e0) || !c.is_finite()) c = arma::pinv(H) * e0;
+  return e0 - H * c;
 }
 
 double factoredMaxInverseRoot(const FactoredNoise &fn) {
@@ -826,7 +884,12 @@ AuxOut auxTFfun(vec x, vec y, const mat &u, const ModelSpec &spec, int back,
 
   double obj = 0.0;
   vec Dout;
-  if (back > -1) {
+  if (back > -1 && spec.estimateInitial && inicondU.n_rows == 0) {
+    // ModelTFOptions::estimateInitial: the residuals of the whole
+    // undifferenced noise, its start estimated (residualsEstimatedInitial()).
+    e = residualsEstimatedInitial(noiseSeries(y, u, polys), polys[0].first, polys[0].second);
+    obj = arma::dot(e, e);
+  } else if (back > -1) {
     Poly ppoollyy = deconv(polys[0].second, DIFFoper);
     vec dfy = filterSignal(ppoollyy, Poly({1.0}), e);
     vec dfyTail = dfy.subvec(ppoollyy.n_elem, dfy.n_elem - 1);
@@ -907,6 +970,8 @@ AuxOut auxTFfun(vec x, vec y, const mat &u, const ModelSpec &spec, int back,
       Dout = D;
     }
     obj += invertibilityPenalty(spec, x, spec.invertibilityWeight * invertibilityKappa(M), nullptr);
+    if (spec.stationarityWeight > 0)
+      obj += stationarityPenalty(spec, x, spec.stationarityWeight * invertibilityKappa(M), nullptr);
   }
   return {obj, e, Dout};
 }
@@ -1203,6 +1268,8 @@ AuxGrad auxTFgradEML(const vec &x, const vec &yIn, const mat &u, const ModelSpec
   backFromE0(gE0, f, yIn, u, nans, DIFFoper, need, adj);
   out.grad = chainRule(dps, DIFFoper, adj);
   double pen = invertibilityPenalty(spec, x, spec.invertibilityWeight * invertibilityKappa(M), &out.grad);
+  if (spec.stationarityWeight > 0)
+    pen += stationarityPenalty(spec, x, spec.stationarityWeight * invertibilityKappa(M), &out.grad);
   if (computeObj) out.obj += pen;
   return out;
 }
@@ -1253,6 +1320,11 @@ double armaExactLevinson(const vec &w, const Poly &num, const Poly &ar) {
 bool exactObjectivesAgree(double levinson, double squareRoot) {
   if (!std::isfinite(squareRoot)) return true;
   return std::isfinite(levinson) && std::fabs(levinson - squareRoot) <= 1e-5 * std::max(1.0, std::fabs(squareRoot));
+}
+
+bool noiseARRootsInside(const ModelSpec &spec, const vec &x) {
+  if (spec.components.empty()) return false;
+  return !factorsOutside(spec.components[0].denominator.factors, x);
 }
 
 ArmaSqrtOut armaExactSqrt(const vec &w, const Poly &numIn, const Poly &arIn, int nfor) {

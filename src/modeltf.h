@@ -112,10 +112,13 @@ struct TFCallArgs {
   // qnpp's default start.
   mat exactHess0;
   double invertibilityWeight = 1.0; // see ModelTFOptions::invertibilityWeight
+  double stationarityWeight = 1.0;  // see ModelTFOptions::stationarityWeight
   bool squareRootExact = false;     // see ModelTFOptions::squareRootExact
+  bool estimateInitial = false;     // see ModelTFOptions::estimateInitial
   FactoredNoiseFn factoredNoise;    // see ModelTFOptions::factoredNoise
   bool exactCriteria = false;       // see ModelTFOptions::exactCriteria
   int criterionExtraParams = 0;     // see ModelTFOptions::criterionExtraParams
+  bool forecastVarianceDf = true;   // see ModelTFOptions::forecastVarianceDf
   bool out = true;
   bool out2 = true;
   bool out3 = true;
@@ -149,6 +152,19 @@ struct TFResult {
   // Empty with ModelTFOptions::report false (unless the criteria are exact).
   // `e` holds the conditional residuals (zero presample), used internally.
   vec innovations;
+  // The exact likelihood's innovation variance at the estimates: the mean of
+  // e_t^2 / D_t over the finite terms (NaN when the exact likelihood wasn't
+  // evaluated). The forecast standard deviations of an exact fit use it.
+  double sigma2Exact = arma::datum::nan;
+  // The number of terms averaged in sigma2Exact (0 when it is NaN), for
+  // ModelTFOptions::forecastVarianceDf.
+  double sigma2ExactN = 0;
+  // With ModelTFOptions::estimateInitial, the number of initial conditions
+  // estimated in the conditional residuals the criteria came from (r, see
+  // there); 0 otherwise. A fit that estimates counts them in its criteria;
+  // one that doesn't (estimate = false, e.g. re-scoring a candidate at
+  // given parameters) leaves them to the caller, as its parameters.
+  int initialParams = 0;
   int convergenceFlag = 0;   // qnpp::stopCriteria code from the final optimizer stage, 0 if never estimated
   std::string convergence;   // human-readable label for convergenceFlag (see convergenceLabel() in modeltf.cpp)
   std::vector<std::string> atBound; // modelTF() with lower/upper: parameters held on a bound (see ModelTFOptions)
@@ -208,6 +224,17 @@ struct ModelTFOptions {
   // the invertible region; a large weight (e.g. modelETS's trigonometric
   // types) keeps it on the boundary instead, to rounding.
   double invertibilityWeight = 1.0;
+  // Weight of the exact likelihood's stationarity penalty: the same form on
+  // the AR roots inside the unit circle (stationarityPenalty() in
+  // auxtf.cpp: outside the stationary region the exact objective is not a
+  // likelihood and has spurious minima where the residual variance
+  // collapses). With it > 0, an exact fit preceded by the conditional stage
+  // (no par0) also restarts the exact stage from the conditional stage's
+  // own start when the conditional estimates end with an AR or MA root
+  // inside the unit circle, instead of from them (the conditional
+  // likelihood has neither constraint and, on short series, often ends
+  // there). 0: neither, the behaviour before 2026-11-23.
+  double stationarityWeight = 1.0;
   // Square-root fallback for the exact likelihood and forecasts
   // (armaExactSqrt() in auxtf.h), for noise covariances too ill-conditioned
   // for Durbin-Levinson (several MA roots next to the unit circle at nearby
@@ -223,6 +250,28 @@ struct ModelTFOptions {
   // residuals' variance (which near the unit circle is inflated by the
   // zero-presample transients, up to ~100x).
   bool squareRootExact = false;
+  // The conditional likelihood (CML, the conditional stage of EML, and the
+  // conditional residuals of every fit) with its initial conditions
+  // estimated instead of set to zero. Written phi(B) n_t = theta(B) e_t on
+  // the undifferenced noise n (y net of the inputs; phi with the
+  // differences), the residuals depend on r = max(deg phi, deg theta) values
+  // before the sample; with those at zero (false, the default) the series
+  // is differenced (its first observations lost) and the zero start, with
+  // MA roots near the unit circle, lasts the whole sample and inflates the
+  // sum of squares of exactly the models with a nearly fixed trend or
+  // seasonal pattern. true: e = e0 - H c, e0 the residuals of the whole
+  // undifferenced series from a zero start, H's r columns the impulse
+  // response of 1/theta started at t = 1..r (the effect of any start), c
+  // their least-squares coefficients -- concentrated out, by one QR per
+  // evaluation, and counted in the criteria as r more parameters (see
+  // TFResult::initialParams). This is the sum of squares minimized over the
+  // presample values (Box and Jenkins' unconditional sum of squares, in
+  // closed form instead of by backcasting); for an exponential-smoothing
+  // reduced form, r is the dimension of the state and c a reparametrization
+  // of its initial state, so it is the fit with the initial states
+  // estimated. The conditional objective's gradient is then by central
+  // differences. Not with outlier detection.
+  bool estimateInitial = false;
   // The noise model in factored form (FactoredNoise in modelspec.h), built
   // at the parameters (e.g. modelETS's trigonometric types: their MA roots
   // sit next to clustered unit roots, where the expanded polynomials lose
@@ -257,6 +306,18 @@ struct ModelTFOptions {
   // estimation counts no parameters at all (see penalizeCriteria()), and
   // its caller adds these with the others.
   int criterionExtraParams = 0;
+  // Degrees-of-freedom correction of the innovation variance behind the
+  // forecast standard deviations (TFResult::stdpy): sigma^2 * n / (n - k),
+  // n the residuals or innovations it averages over and k the estimated
+  // parameters (those held at a bound included, as in the criteria) plus
+  // the estimated initial conditions of a conditional fit
+  // (estimateInitial); for the conditional residuals' centred variance,
+  // (n - 1) / (n - k), k at least 1. The maximum-likelihood variance (false)
+  // ignores that the parameters were fitted on the same sample and gives
+  // intervals too narrow in short series (about 10% with 23 observations
+  // and 4 parameters). Only the forecast variance changes: estimates,
+  // criteria, residuals and point forecasts do not. Not with n <= k.
+  bool forecastVarianceDf = true;
 };
 
 TFResult modelTF(const vec &y, const ModelTFOptions &opts);

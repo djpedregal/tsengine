@@ -21,7 +21,10 @@
 # Returns a "tsengine_auto_robust" list: fit (the final round's fit, WITH
 # its own detected outliers), identification (the last-run round's own
 # noise_orders/include_mean/unit_roots_differenced/tried, empty if max_rounds == 1),
-# rounds_run, critical_values_used, converged. Not exported.
+# rounds_run, critical_values_used, converged. exact_search_max_n,
+# exact_search_max_period: the HK rounds' likelihood, as in model_tf_auto()
+# (default 0: conditional). forecast_variance_df: tf()'s forecast_variance =
+# "df", the returned fit's. Not exported.
 model_tf_auto_robust <- function(y,
                                  seasonal_periods = integer(0),
                                  identification = c("GM", "HK"),
@@ -51,7 +54,11 @@ model_tf_auto_robust <- function(y,
                                  outlier_max_iterations = 3,
                                  h = 12,
                                  identification_method = c("ML", "HR"),
-                                 method = c("EML", "CML")) {
+                                 method = c("EML", "CML"),
+                                 exact_search_max_n = 0,
+                                 exact_search_max_period = 12,
+                                 forecast_variance_df = TRUE) {
+  limit_int <- function(x) if (is.infinite(x)) .Machine$integer.max else as.integer(x)
   identification <- match.arg(identification)
   identification_method <- match.arg(identification_method)
   info_criterion <- match.arg(info_criterion)
@@ -83,7 +90,9 @@ model_tf_auto_robust <- function(y,
     isTRUE(allow_mean), optimizer,
     as.numeric(critical_value), as.integer(max_rounds), as.numeric(tc_coef),
     as.integer(outlier_max_iterations), if (is.null(h)) 0L else as.integer(h)[1],
-    identification_method, method)
+    identification_method, method,
+    limit_int(exact_search_max_n), limit_int(exact_search_max_period),
+    isTRUE(forecast_variance_df))
 
   res <- snake_names(res)
   res$fit <- new_tsengine_fit(res$fit)

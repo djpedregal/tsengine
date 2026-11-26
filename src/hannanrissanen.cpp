@@ -178,6 +178,18 @@ HRResult hannanRissanen(const vec &w, const mat &u, const std::vector<HRInput> &
   }
   double meanVal = includeMean ? beta(col++) : 0.0;
 
+  // The intercept is c = mu * (1 - sum AR) - sum MA * abar, not the mean mu
+  // that the model's constant (a mean, or a drift's gain after differencing)
+  // stands for: passing c as the constant evaluated every AR candidate with a
+  // constant around the wrong level, by mu * sum(AR), so on series far from
+  // zero those candidates lost to white noise around the mean. mu is taken
+  // as the sample mean of w rather than solved from c: c / (1 - sum AR) uses
+  // the additive lag set's AR sum, which is near 0 with regular and seasonal
+  // AR together although the multiplicative model's (1 - sum AR)(1 - sum SAR)
+  // is not, and the sample mean's own error only enters the residuals times
+  // the model's AR(1), small exactly when that error is large.
+  const double impliedMean = includeMean ? arma::mean(w) : 0.0;
+
   // --- Step 3 (optional): Zhao-Guo (1985) bias correction for the
   // *regular* AR/MA coefficients only (PDF p. 183). sigma2/BIC above
   // intentionally stay computed from the pre-correction regression
@@ -192,7 +204,12 @@ HRResult hannanRissanen(const vec &w, const mat &u, const std::vector<HRInput> &
     maPolyNum(0) = 1.0;
     for (int j = 1; j <= q; ++j) maPolyNum(j) = maCoef(j - 1);
 
-    vec v = filterSignal(arPolyDen, Poly({1.0}), w);          // v_t = w_t - sum arCoef_j*w_{t-j}
+    // On w minus its implied mean: the correction's regressions have no
+    // intercept, and on the raw w of a series far from zero they pushed the
+    // AR coefficients to (or past) the unit root, so hrUnitRootReject()
+    // discarded every ARMA candidate with a constant.
+    const vec wc = includeMean ? vec(w - impliedMean) : w;
+    vec v = filterSignal(arPolyDen, Poly({1.0}), wc);         // v_t = wc_t - sum arCoef_j*wc_{t-j}
     vec atilde = filterSignal(Poly({1.0}), maPolyNum, v);     // atilde_t + sum maCoef_j*atilde_{t-j} = v_t
     vec eta = filterSignal(Poly({1.0}), arPolyDen, atilde);   // eta_t - sum arCoef_j*eta_{t-j} = atilde_t
     vec xi = filterSignal(Poly({1.0}), maPolyNum, atilde);    // xi_t + sum maCoef_j*xi_{t-j} = atilde_t
@@ -225,6 +242,7 @@ HRResult hannanRissanen(const vec &w, const mat &u, const std::vector<HRInput> &
   res.smaCoef = smaCoef;
   res.inputCoef = inputCoef;
   res.mean = meanVal;
+  res.impliedMean = impliedMean;
   res.sigma2 = sigma2;
   res.nParams = nCols;
   res.nobsUsed = (int)nobs;

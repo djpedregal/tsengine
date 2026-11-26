@@ -88,6 +88,18 @@ test_that("Box-Cox works with a given type and in automatic mode", {
   expect_output(print(f2), "Box-Cox lambda")
 })
 
+test_that("Box-Cox's lambda is not estimated with fewer than two seasonal periods", {
+  y <- as.numeric(box_jenkins_airpas)[1:23]
+  for (bc in c("auto", "loglevel")) {
+    f <- ets(y, seasonal_periods = 12, boxcox = bc, h = 6)
+    expect_true(is.na(f$boxcox_lambda))
+    expect_equal(f$py, ets(y, seasonal_periods = 12, boxcox = "none", h = 6)$py)
+  }
+  expect_true(is.na(ets(y, seasonal_periods = 12, h = 6)$boxcox_lambda))   # the default ("auto")
+  f24 <- ets(as.numeric(box_jenkins_airpas)[1:24], seasonal_periods = 12, boxcox = "auto", h = 6)
+  expect_false(is.na(f24$boxcox_lambda))
+})
+
 test_that("ets argument validation", {
   y <- log(box_jenkins_airpas)
   expect_error(ets(y, 12, boxcox = "none"), "u must have at least as many rows")
@@ -148,12 +160,21 @@ test_that("boxcox = 'loglevel' picks logs or levels by the Gomez-Maravall test",
   # an additive series stays in levels
   expect_equal(log_level_test(100 * log(y), 12)$lambda, 1)
 
-  # automatic selection: the type is then chosen on the log scale
-  f <- ets(y, seasonal_periods = 12, boxcox = "loglevel")
+  # automatic selection: the type is then chosen on the log scale (with every
+  # type, as on the logs given directly)
+  f <- ets(y, seasonal_periods = 12, boxcox = "loglevel", damped_trend_on_log = FALSE)
   expect_equal(f$boxcox_lambda, 0)
   f0 <- ets(log(y), seasonal_periods = 12, boxcox = "none")
   expect_equal(f$auto$best_code, f0$auto$best_code)
   expect_equal(f$par, f0$par, tolerance = 1e-6)
+  # by default no undamped trend on the log scale (AA above, DA here)
+  fd <- ets(y, seasonal_periods = 12, boxcox = "loglevel")
+  expect_equal(fd$boxcox_lambda, 0)
+  expect_false(any(vapply(fd$auto$tried, function(c) c$code %in% c("AN", "AA"), logical(1))))
+  expect_false(substr(fd$auto$best_code, 1, 1) == "A")
+  # a series in levels keeps every type
+  fl <- ets(100 * log(y), seasonal_periods = 12, boxcox = "loglevel")
+  expect_true(any(vapply(fl$auto$tried, function(c) c$code %in% c("AN", "AA"), logical(1))))
   # a given type, and tf()
   expect_equal(ets(y, model = "AA", boxcox = "loglevel")$boxcox_lambda, 0)
   expect_equal(tf(y, model = "(1+a1*B)(1+a12*B12)/(1-B)(1-B12)", boxcox = "loglevel",
@@ -377,6 +398,52 @@ test_that("type selection re-scores on the common sample size without re-fitting
     ref <- model_ets(y, model = cand$code, method = "CML", info_criterion_ref_n = n)
     expect_equal(cand$aicc, ref$AICc, tolerance = 1e-4, info = cand$code)
   }
+})
+
+test_that("method_ident: the type selection by CML (default) or EML; method the final fit", {
+  y <- log(as.numeric(box_jenkins_airpas))
+  a_cml <- model_ets_auto(y, seasonal_periods = 12)
+  expect_equal(ets(y, seasonal_periods = 12, boxcox = "none")$par, a_cml$fit$par)
+  expect_equal(ets(y, seasonal_periods = 12, boxcox = "none", method_ident = "CML")$par, a_cml$fit$par)
+  a_eml <- model_ets_auto(y, seasonal_periods = 12, ident_method = "EML")
+  f <- ets(y, seasonal_periods = 12, boxcox = "none", method_ident = "EML")
+  expect_equal(f$par, a_eml$fit$par)
+  # the candidates are the EML fits, re-scored on a common sample
+  ok <- Filter(function(c) c$ok, a_eml$tried)
+  expect_true(length(ok) >= 4L)
+  expect_equal(length(unique(vapply(ok, `[[`, 0, "info_n"))), 1L)
+  for (cand in ok) {
+    ref <- model_ets(y, model = cand$code, method = "EML", components = FALSE, exact_criteria = TRUE)
+    expect_equal(cand$par, as.numeric(ref$par), tolerance = 1e-5, info = cand$code)
+  }
+  # the selected type estimated by `method`, as if it had been given
+  g <- ets(y, model = f$es_type, seasonal_periods = 12, boxcox = "none")
+  expect_equal(f$par, g$par)
+  fc <- ets(y, seasonal_periods = 12, boxcox = "none", method_ident = "EML", method = "CML")
+  expect_equal(fc$es_type, f$es_type)
+  expect_match(fc$table, "Estimation method: conditional", fixed = TRUE)
+  expect_equal(fc$par, ets(y, model = f$es_type, seasonal_periods = 12, boxcox = "none", method = "CML")$par)
+  expect_error(ets(y, seasonal_periods = 12, method_ident = "HR"))
+})
+
+test_that("method_ident: ARMA identification; trigonometric selection always exact", {
+  y <- log(as.numeric(box_jenkins_airpas))
+  # ARMA identification: CML (default) is the internal default
+  d <- ets(y, model = "AA", seasonal_periods = 12, boxcox = "none", arma = "auto")
+  m <- model_ets(y, model = "AA12", arma_auto = TRUE, components = FALSE)
+  expect_equal(d$par, m$par)
+  e <- ets(y, model = "AA", seasonal_periods = 12, boxcox = "none", arma = "auto", method_ident = "EML")
+  expect_false(is.null(e$arma_identification))
+  expect_true(is.finite(e$arma_identification$score_white_noise) || !e$arma_identification$kept)
+  # with type selection the final fit's ARMA identification follows method_ident too
+  ea <- ets(y, seasonal_periods = 12, boxcox = "none", arma = "auto", method_ident = "EML")
+  expect_equal(ea$arma, ets(y, model = ea$es_type, seasonal_periods = 12, boxcox = "none",
+                            arma = "auto", method_ident = "EML")$arma)
+  # trigonometric seasonality: the type selection is exact whatever method_ident
+  t1 <- ets(y, seasonal_periods = 12, harmonics = c(12, 6), boxcox = "none")
+  t2 <- ets(y, seasonal_periods = 12, harmonics = c(12, 6), boxcox = "none", method_ident = "EML")
+  expect_equal(t1$es_type, t2$es_type)
+  expect_equal(t1$par, t2$par)
 })
 
 test_that("ets: requested Box-Cox on non-positive data errors, the default is skipped", {

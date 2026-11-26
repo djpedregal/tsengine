@@ -65,7 +65,7 @@ fit3 <- tf(nile_river, outlier = 3.2)
 
 # Exponential Smoothing, type selected automatically, then decomposed
 fit4 <- ets(box_jenkins_airpas)
-head(components(fit4))
+head(components(fit4, scale = "original"))
 
 # Hourly data with daily and weekly seasonality
 demand <- electricity_Spain$demand / 1000

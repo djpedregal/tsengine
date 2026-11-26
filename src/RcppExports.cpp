@@ -12,8 +12,8 @@ Rcpp::Rostream<false>& Rcpp::Rcerr = Rcpp::Rcpp_cerr_get();
 #endif
 
 // tsengine_modelTFauto_cpp
-Rcpp::List tsengine_modelTFauto_cpp(Rcpp::NumericVector y, std::vector<int> seasonalPeriods, Rcpp::Nullable<Rcpp::NumericMatrix> fixedU, std::vector<int> fixedNumOrders, std::vector<int> fixedDenOrders, std::vector<std::string> fixedModels, int minP, int maxP, int minQ, int maxQ, std::vector<int> minSeasonalP, std::vector<int> maxSeasonalP, std::vector<int> minSeasonalQ, std::vector<int> maxSeasonalQ, int minD, int maxD, std::vector<int> minSeasonalD, std::vector<int> maxSeasonalD, int maxOrder, bool allowMean, double kpssCritical05, double seasonalDiffThreshold, std::string boxcox, double boxcoxLambda, double boxcoxSearchLower, double boxcoxSearchUpper, std::string optimizer, std::string infoCriterion, double minAbsTStat, int h, std::string identificationMethod, std::string method);
-RcppExport SEXP _tsengine_tsengine_modelTFauto_cpp(SEXP ySEXP, SEXP seasonalPeriodsSEXP, SEXP fixedUSEXP, SEXP fixedNumOrdersSEXP, SEXP fixedDenOrdersSEXP, SEXP fixedModelsSEXP, SEXP minPSEXP, SEXP maxPSEXP, SEXP minQSEXP, SEXP maxQSEXP, SEXP minSeasonalPSEXP, SEXP maxSeasonalPSEXP, SEXP minSeasonalQSEXP, SEXP maxSeasonalQSEXP, SEXP minDSEXP, SEXP maxDSEXP, SEXP minSeasonalDSEXP, SEXP maxSeasonalDSEXP, SEXP maxOrderSEXP, SEXP allowMeanSEXP, SEXP kpssCritical05SEXP, SEXP seasonalDiffThresholdSEXP, SEXP boxcoxSEXP, SEXP boxcoxLambdaSEXP, SEXP boxcoxSearchLowerSEXP, SEXP boxcoxSearchUpperSEXP, SEXP optimizerSEXP, SEXP infoCriterionSEXP, SEXP minAbsTStatSEXP, SEXP hSEXP, SEXP identificationMethodSEXP, SEXP methodSEXP) {
+Rcpp::List tsengine_modelTFauto_cpp(Rcpp::NumericVector y, std::vector<int> seasonalPeriods, Rcpp::Nullable<Rcpp::NumericMatrix> fixedU, std::vector<int> fixedNumOrders, std::vector<int> fixedDenOrders, std::vector<std::string> fixedModels, int minP, int maxP, int minQ, int maxQ, std::vector<int> minSeasonalP, std::vector<int> maxSeasonalP, std::vector<int> minSeasonalQ, std::vector<int> maxSeasonalQ, int minD, int maxD, std::vector<int> minSeasonalD, std::vector<int> maxSeasonalD, std::vector<int> fixedSeasonalD, int maxOrder, bool allowMean, bool allowDrift, double kpssCritical05, double seasonalDiffThreshold, std::string boxcox, double boxcoxLambda, double boxcoxSearchLower, double boxcoxSearchUpper, std::string optimizer, std::string infoCriterion, double minAbsTStat, int h, std::string identificationMethod, std::string method, int exactSearchMaxN, int exactSearchMaxPeriod, std::string seasonalTest, bool forecastVarianceDf);
+RcppExport SEXP _tsengine_tsengine_modelTFauto_cpp(SEXP ySEXP, SEXP seasonalPeriodsSEXP, SEXP fixedUSEXP, SEXP fixedNumOrdersSEXP, SEXP fixedDenOrdersSEXP, SEXP fixedModelsSEXP, SEXP minPSEXP, SEXP maxPSEXP, SEXP minQSEXP, SEXP maxQSEXP, SEXP minSeasonalPSEXP, SEXP maxSeasonalPSEXP, SEXP minSeasonalQSEXP, SEXP maxSeasonalQSEXP, SEXP minDSEXP, SEXP maxDSEXP, SEXP minSeasonalDSEXP, SEXP maxSeasonalDSEXP, SEXP fixedSeasonalDSEXP, SEXP maxOrderSEXP, SEXP allowMeanSEXP, SEXP allowDriftSEXP, SEXP kpssCritical05SEXP, SEXP seasonalDiffThresholdSEXP, SEXP boxcoxSEXP, SEXP boxcoxLambdaSEXP, SEXP boxcoxSearchLowerSEXP, SEXP boxcoxSearchUpperSEXP, SEXP optimizerSEXP, SEXP infoCriterionSEXP, SEXP minAbsTStatSEXP, SEXP hSEXP, SEXP identificationMethodSEXP, SEXP methodSEXP, SEXP exactSearchMaxNSEXP, SEXP exactSearchMaxPeriodSEXP, SEXP seasonalTestSEXP, SEXP forecastVarianceDfSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -35,8 +35,10 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< int >::type maxD(maxDSEXP);
     Rcpp::traits::input_parameter< std::vector<int> >::type minSeasonalD(minSeasonalDSEXP);
     Rcpp::traits::input_parameter< std::vector<int> >::type maxSeasonalD(maxSeasonalDSEXP);
+    Rcpp::traits::input_parameter< std::vector<int> >::type fixedSeasonalD(fixedSeasonalDSEXP);
     Rcpp::traits::input_parameter< int >::type maxOrder(maxOrderSEXP);
     Rcpp::traits::input_parameter< bool >::type allowMean(allowMeanSEXP);
+    Rcpp::traits::input_parameter< bool >::type allowDrift(allowDriftSEXP);
     Rcpp::traits::input_parameter< double >::type kpssCritical05(kpssCritical05SEXP);
     Rcpp::traits::input_parameter< double >::type seasonalDiffThreshold(seasonalDiffThresholdSEXP);
     Rcpp::traits::input_parameter< std::string >::type boxcox(boxcoxSEXP);
@@ -49,13 +51,17 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< int >::type h(hSEXP);
     Rcpp::traits::input_parameter< std::string >::type identificationMethod(identificationMethodSEXP);
     Rcpp::traits::input_parameter< std::string >::type method(methodSEXP);
-    rcpp_result_gen = Rcpp::wrap(tsengine_modelTFauto_cpp(y, seasonalPeriods, fixedU, fixedNumOrders, fixedDenOrders, fixedModels, minP, maxP, minQ, maxQ, minSeasonalP, maxSeasonalP, minSeasonalQ, maxSeasonalQ, minD, maxD, minSeasonalD, maxSeasonalD, maxOrder, allowMean, kpssCritical05, seasonalDiffThreshold, boxcox, boxcoxLambda, boxcoxSearchLower, boxcoxSearchUpper, optimizer, infoCriterion, minAbsTStat, h, identificationMethod, method));
+    Rcpp::traits::input_parameter< int >::type exactSearchMaxN(exactSearchMaxNSEXP);
+    Rcpp::traits::input_parameter< int >::type exactSearchMaxPeriod(exactSearchMaxPeriodSEXP);
+    Rcpp::traits::input_parameter< std::string >::type seasonalTest(seasonalTestSEXP);
+    Rcpp::traits::input_parameter< bool >::type forecastVarianceDf(forecastVarianceDfSEXP);
+    rcpp_result_gen = Rcpp::wrap(tsengine_modelTFauto_cpp(y, seasonalPeriods, fixedU, fixedNumOrders, fixedDenOrders, fixedModels, minP, maxP, minQ, maxQ, minSeasonalP, maxSeasonalP, minSeasonalQ, maxSeasonalQ, minD, maxD, minSeasonalD, maxSeasonalD, fixedSeasonalD, maxOrder, allowMean, allowDrift, kpssCritical05, seasonalDiffThreshold, boxcox, boxcoxLambda, boxcoxSearchLower, boxcoxSearchUpper, optimizer, infoCriterion, minAbsTStat, h, identificationMethod, method, exactSearchMaxN, exactSearchMaxPeriod, seasonalTest, forecastVarianceDf));
     return rcpp_result_gen;
 END_RCPP
 }
 // tsengine_modelTFautoGM_cpp
-Rcpp::List tsengine_modelTFautoGM_cpp(Rcpp::NumericVector y, std::vector<int> seasonalPeriods, Rcpp::Nullable<Rcpp::NumericMatrix> fixedU, std::vector<int> fixedNumOrders, std::vector<int> fixedDenOrders, std::vector<std::string> fixedModels, int mr, int ms, double gomezUnitRootThreshold, double gomezInvertibilityThreshold, double gomezCancellationThreshold, double gomezMeanTCritical, int gomezMaxStep2Iterations, std::string boxcox, double boxcoxLambda, double boxcoxSearchLower, double boxcoxSearchUpper, bool allowMean, bool hrBiasCorrect, std::string optimizer, double parsimonyThreshold, int h, std::string method);
-RcppExport SEXP _tsengine_tsengine_modelTFautoGM_cpp(SEXP ySEXP, SEXP seasonalPeriodsSEXP, SEXP fixedUSEXP, SEXP fixedNumOrdersSEXP, SEXP fixedDenOrdersSEXP, SEXP fixedModelsSEXP, SEXP mrSEXP, SEXP msSEXP, SEXP gomezUnitRootThresholdSEXP, SEXP gomezInvertibilityThresholdSEXP, SEXP gomezCancellationThresholdSEXP, SEXP gomezMeanTCriticalSEXP, SEXP gomezMaxStep2IterationsSEXP, SEXP boxcoxSEXP, SEXP boxcoxLambdaSEXP, SEXP boxcoxSearchLowerSEXP, SEXP boxcoxSearchUpperSEXP, SEXP allowMeanSEXP, SEXP hrBiasCorrectSEXP, SEXP optimizerSEXP, SEXP parsimonyThresholdSEXP, SEXP hSEXP, SEXP methodSEXP) {
+Rcpp::List tsengine_modelTFautoGM_cpp(Rcpp::NumericVector y, std::vector<int> seasonalPeriods, Rcpp::Nullable<Rcpp::NumericMatrix> fixedU, std::vector<int> fixedNumOrders, std::vector<int> fixedDenOrders, std::vector<std::string> fixedModels, int mr, int ms, double gomezUnitRootThreshold, double gomezInvertibilityThreshold, double gomezCancellationThreshold, double gomezMeanTCritical, int gomezMaxStep2Iterations, std::string boxcox, double boxcoxLambda, double boxcoxSearchLower, double boxcoxSearchUpper, bool allowMean, bool hrBiasCorrect, std::string optimizer, double parsimonyThreshold, int h, std::string method, bool forecastVarianceDf);
+RcppExport SEXP _tsengine_tsengine_modelTFautoGM_cpp(SEXP ySEXP, SEXP seasonalPeriodsSEXP, SEXP fixedUSEXP, SEXP fixedNumOrdersSEXP, SEXP fixedDenOrdersSEXP, SEXP fixedModelsSEXP, SEXP mrSEXP, SEXP msSEXP, SEXP gomezUnitRootThresholdSEXP, SEXP gomezInvertibilityThresholdSEXP, SEXP gomezCancellationThresholdSEXP, SEXP gomezMeanTCriticalSEXP, SEXP gomezMaxStep2IterationsSEXP, SEXP boxcoxSEXP, SEXP boxcoxLambdaSEXP, SEXP boxcoxSearchLowerSEXP, SEXP boxcoxSearchUpperSEXP, SEXP allowMeanSEXP, SEXP hrBiasCorrectSEXP, SEXP optimizerSEXP, SEXP parsimonyThresholdSEXP, SEXP hSEXP, SEXP methodSEXP, SEXP forecastVarianceDfSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -82,13 +88,14 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< double >::type parsimonyThreshold(parsimonyThresholdSEXP);
     Rcpp::traits::input_parameter< int >::type h(hSEXP);
     Rcpp::traits::input_parameter< std::string >::type method(methodSEXP);
-    rcpp_result_gen = Rcpp::wrap(tsengine_modelTFautoGM_cpp(y, seasonalPeriods, fixedU, fixedNumOrders, fixedDenOrders, fixedModels, mr, ms, gomezUnitRootThreshold, gomezInvertibilityThreshold, gomezCancellationThreshold, gomezMeanTCritical, gomezMaxStep2Iterations, boxcox, boxcoxLambda, boxcoxSearchLower, boxcoxSearchUpper, allowMean, hrBiasCorrect, optimizer, parsimonyThreshold, h, method));
+    Rcpp::traits::input_parameter< bool >::type forecastVarianceDf(forecastVarianceDfSEXP);
+    rcpp_result_gen = Rcpp::wrap(tsengine_modelTFautoGM_cpp(y, seasonalPeriods, fixedU, fixedNumOrders, fixedDenOrders, fixedModels, mr, ms, gomezUnitRootThreshold, gomezInvertibilityThreshold, gomezCancellationThreshold, gomezMeanTCritical, gomezMaxStep2Iterations, boxcox, boxcoxLambda, boxcoxSearchLower, boxcoxSearchUpper, allowMean, hrBiasCorrect, optimizer, parsimonyThreshold, h, method, forecastVarianceDf));
     return rcpp_result_gen;
 END_RCPP
 }
 // tsengine_modelTFautoRobust_cpp
-Rcpp::List tsengine_modelTFautoRobust_cpp(Rcpp::NumericVector y, std::vector<int> seasonalPeriods, std::string engine, int minP, int maxP, int minQ, int maxQ, std::vector<int> minSeasonalP, std::vector<int> maxSeasonalP, std::vector<int> minSeasonalQ, std::vector<int> maxSeasonalQ, int minD, int maxD, std::vector<int> minSeasonalD, std::vector<int> maxSeasonalD, int maxOrder, double kpssCritical05, double seasonalDiffThreshold, std::string infoCriterion, double minAbsTStat, int mr, int ms, double gomezUnitRootThreshold, double gomezInvertibilityThreshold, double gomezCancellationThreshold, double gomezMeanTCritical, int gomezMaxStep2Iterations, bool hrBiasCorrect, double parsimonyThreshold, bool allowMean, std::string optimizer, double criticalValue, int maxRounds, double tcCoef, int outlierMaxIterations, int h, std::string identificationMethod, std::string method);
-RcppExport SEXP _tsengine_tsengine_modelTFautoRobust_cpp(SEXP ySEXP, SEXP seasonalPeriodsSEXP, SEXP engineSEXP, SEXP minPSEXP, SEXP maxPSEXP, SEXP minQSEXP, SEXP maxQSEXP, SEXP minSeasonalPSEXP, SEXP maxSeasonalPSEXP, SEXP minSeasonalQSEXP, SEXP maxSeasonalQSEXP, SEXP minDSEXP, SEXP maxDSEXP, SEXP minSeasonalDSEXP, SEXP maxSeasonalDSEXP, SEXP maxOrderSEXP, SEXP kpssCritical05SEXP, SEXP seasonalDiffThresholdSEXP, SEXP infoCriterionSEXP, SEXP minAbsTStatSEXP, SEXP mrSEXP, SEXP msSEXP, SEXP gomezUnitRootThresholdSEXP, SEXP gomezInvertibilityThresholdSEXP, SEXP gomezCancellationThresholdSEXP, SEXP gomezMeanTCriticalSEXP, SEXP gomezMaxStep2IterationsSEXP, SEXP hrBiasCorrectSEXP, SEXP parsimonyThresholdSEXP, SEXP allowMeanSEXP, SEXP optimizerSEXP, SEXP criticalValueSEXP, SEXP maxRoundsSEXP, SEXP tcCoefSEXP, SEXP outlierMaxIterationsSEXP, SEXP hSEXP, SEXP identificationMethodSEXP, SEXP methodSEXP) {
+Rcpp::List tsengine_modelTFautoRobust_cpp(Rcpp::NumericVector y, std::vector<int> seasonalPeriods, std::string engine, int minP, int maxP, int minQ, int maxQ, std::vector<int> minSeasonalP, std::vector<int> maxSeasonalP, std::vector<int> minSeasonalQ, std::vector<int> maxSeasonalQ, int minD, int maxD, std::vector<int> minSeasonalD, std::vector<int> maxSeasonalD, int maxOrder, double kpssCritical05, double seasonalDiffThreshold, std::string infoCriterion, double minAbsTStat, int mr, int ms, double gomezUnitRootThreshold, double gomezInvertibilityThreshold, double gomezCancellationThreshold, double gomezMeanTCritical, int gomezMaxStep2Iterations, bool hrBiasCorrect, double parsimonyThreshold, bool allowMean, std::string optimizer, double criticalValue, int maxRounds, double tcCoef, int outlierMaxIterations, int h, std::string identificationMethod, std::string method, int exactSearchMaxN, int exactSearchMaxPeriod, bool forecastVarianceDf);
+RcppExport SEXP _tsengine_tsengine_modelTFautoRobust_cpp(SEXP ySEXP, SEXP seasonalPeriodsSEXP, SEXP engineSEXP, SEXP minPSEXP, SEXP maxPSEXP, SEXP minQSEXP, SEXP maxQSEXP, SEXP minSeasonalPSEXP, SEXP maxSeasonalPSEXP, SEXP minSeasonalQSEXP, SEXP maxSeasonalQSEXP, SEXP minDSEXP, SEXP maxDSEXP, SEXP minSeasonalDSEXP, SEXP maxSeasonalDSEXP, SEXP maxOrderSEXP, SEXP kpssCritical05SEXP, SEXP seasonalDiffThresholdSEXP, SEXP infoCriterionSEXP, SEXP minAbsTStatSEXP, SEXP mrSEXP, SEXP msSEXP, SEXP gomezUnitRootThresholdSEXP, SEXP gomezInvertibilityThresholdSEXP, SEXP gomezCancellationThresholdSEXP, SEXP gomezMeanTCriticalSEXP, SEXP gomezMaxStep2IterationsSEXP, SEXP hrBiasCorrectSEXP, SEXP parsimonyThresholdSEXP, SEXP allowMeanSEXP, SEXP optimizerSEXP, SEXP criticalValueSEXP, SEXP maxRoundsSEXP, SEXP tcCoefSEXP, SEXP outlierMaxIterationsSEXP, SEXP hSEXP, SEXP identificationMethodSEXP, SEXP methodSEXP, SEXP exactSearchMaxNSEXP, SEXP exactSearchMaxPeriodSEXP, SEXP forecastVarianceDfSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -130,7 +137,10 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< int >::type h(hSEXP);
     Rcpp::traits::input_parameter< std::string >::type identificationMethod(identificationMethodSEXP);
     Rcpp::traits::input_parameter< std::string >::type method(methodSEXP);
-    rcpp_result_gen = Rcpp::wrap(tsengine_modelTFautoRobust_cpp(y, seasonalPeriods, engine, minP, maxP, minQ, maxQ, minSeasonalP, maxSeasonalP, minSeasonalQ, maxSeasonalQ, minD, maxD, minSeasonalD, maxSeasonalD, maxOrder, kpssCritical05, seasonalDiffThreshold, infoCriterion, minAbsTStat, mr, ms, gomezUnitRootThreshold, gomezInvertibilityThreshold, gomezCancellationThreshold, gomezMeanTCritical, gomezMaxStep2Iterations, hrBiasCorrect, parsimonyThreshold, allowMean, optimizer, criticalValue, maxRounds, tcCoef, outlierMaxIterations, h, identificationMethod, method));
+    Rcpp::traits::input_parameter< int >::type exactSearchMaxN(exactSearchMaxNSEXP);
+    Rcpp::traits::input_parameter< int >::type exactSearchMaxPeriod(exactSearchMaxPeriodSEXP);
+    Rcpp::traits::input_parameter< bool >::type forecastVarianceDf(forecastVarianceDfSEXP);
+    rcpp_result_gen = Rcpp::wrap(tsengine_modelTFautoRobust_cpp(y, seasonalPeriods, engine, minP, maxP, minQ, maxQ, minSeasonalP, maxSeasonalP, minSeasonalQ, maxSeasonalQ, minD, maxD, minSeasonalD, maxSeasonalD, maxOrder, kpssCritical05, seasonalDiffThreshold, infoCriterion, minAbsTStat, mr, ms, gomezUnitRootThreshold, gomezInvertibilityThreshold, gomezCancellationThreshold, gomezMeanTCritical, gomezMaxStep2Iterations, hrBiasCorrect, parsimonyThreshold, allowMean, optimizer, criticalValue, maxRounds, tcCoef, outlierMaxIterations, h, identificationMethod, method, exactSearchMaxN, exactSearchMaxPeriod, forecastVarianceDf));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -226,8 +236,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // tsengine_modelTF_cpp
-Rcpp::List tsengine_modelTF_cpp(Rcpp::NumericVector y, Rcpp::Nullable<Rcpp::NumericMatrix> u, bool model_is_orders, std::vector<std::string> model_strings, Rcpp::List model_orders, bool nofs_empty, bool nofs_is_count, double nofs_count, Rcpp::Nullable<Rcpp::NumericMatrix> nofs_future, std::string method, Rcpp::NumericVector outlier, Rcpp::Nullable<Rcpp::NumericVector> par0, std::string optimizer, int infoCriterionRefN, Rcpp::Nullable<Rcpp::NumericVector> lower, Rcpp::Nullable<Rcpp::NumericVector> upper, bool analyticGradient);
-RcppExport SEXP _tsengine_tsengine_modelTF_cpp(SEXP ySEXP, SEXP uSEXP, SEXP model_is_ordersSEXP, SEXP model_stringsSEXP, SEXP model_ordersSEXP, SEXP nofs_emptySEXP, SEXP nofs_is_countSEXP, SEXP nofs_countSEXP, SEXP nofs_futureSEXP, SEXP methodSEXP, SEXP outlierSEXP, SEXP par0SEXP, SEXP optimizerSEXP, SEXP infoCriterionRefNSEXP, SEXP lowerSEXP, SEXP upperSEXP, SEXP analyticGradientSEXP) {
+Rcpp::List tsengine_modelTF_cpp(Rcpp::NumericVector y, Rcpp::Nullable<Rcpp::NumericMatrix> u, bool model_is_orders, std::vector<std::string> model_strings, Rcpp::List model_orders, bool nofs_empty, bool nofs_is_count, double nofs_count, Rcpp::Nullable<Rcpp::NumericMatrix> nofs_future, std::string method, Rcpp::NumericVector outlier, Rcpp::Nullable<Rcpp::NumericVector> par0, std::string optimizer, int infoCriterionRefN, Rcpp::Nullable<Rcpp::NumericVector> lower, Rcpp::Nullable<Rcpp::NumericVector> upper, bool analyticGradient, bool estimateInitial, bool forecastVarianceDf);
+RcppExport SEXP _tsengine_tsengine_modelTF_cpp(SEXP ySEXP, SEXP uSEXP, SEXP model_is_ordersSEXP, SEXP model_stringsSEXP, SEXP model_ordersSEXP, SEXP nofs_emptySEXP, SEXP nofs_is_countSEXP, SEXP nofs_countSEXP, SEXP nofs_futureSEXP, SEXP methodSEXP, SEXP outlierSEXP, SEXP par0SEXP, SEXP optimizerSEXP, SEXP infoCriterionRefNSEXP, SEXP lowerSEXP, SEXP upperSEXP, SEXP analyticGradientSEXP, SEXP estimateInitialSEXP, SEXP forecastVarianceDfSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -248,7 +258,9 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< Rcpp::Nullable<Rcpp::NumericVector> >::type lower(lowerSEXP);
     Rcpp::traits::input_parameter< Rcpp::Nullable<Rcpp::NumericVector> >::type upper(upperSEXP);
     Rcpp::traits::input_parameter< bool >::type analyticGradient(analyticGradientSEXP);
-    rcpp_result_gen = Rcpp::wrap(tsengine_modelTF_cpp(y, u, model_is_orders, model_strings, model_orders, nofs_empty, nofs_is_count, nofs_count, nofs_future, method, outlier, par0, optimizer, infoCriterionRefN, lower, upper, analyticGradient));
+    Rcpp::traits::input_parameter< bool >::type estimateInitial(estimateInitialSEXP);
+    Rcpp::traits::input_parameter< bool >::type forecastVarianceDf(forecastVarianceDfSEXP);
+    rcpp_result_gen = Rcpp::wrap(tsengine_modelTF_cpp(y, u, model_is_orders, model_strings, model_orders, nofs_empty, nofs_is_count, nofs_count, nofs_future, method, outlier, par0, optimizer, infoCriterionRefN, lower, upper, analyticGradient, estimateInitial, forecastVarianceDf));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -295,8 +307,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // tsengine_modelETS_cpp
-Rcpp::List tsengine_modelETS_cpp(Rcpp::NumericVector y, Rcpp::Nullable<Rcpp::NumericMatrix> u, std::vector<std::string> model, bool nofs_empty, bool nofs_is_count, double nofs_count, Rcpp::Nullable<Rcpp::NumericMatrix> nofs_future, std::string method, Rcpp::NumericVector outlier, Rcpp::Nullable<Rcpp::NumericVector> par0, std::string optimizer, int infoCriterionRefN, std::string bounds, std::vector<int> seasonalPeriods, bool components, int armaP, int armaQ, bool armaAuto, int armaMaxOrder, std::string armaCriterion, std::vector<double> cycles, std::vector<double> harmonicsOf, bool exactCriteria, double minAbsTStat);
-RcppExport SEXP _tsengine_tsengine_modelETS_cpp(SEXP ySEXP, SEXP uSEXP, SEXP modelSEXP, SEXP nofs_emptySEXP, SEXP nofs_is_countSEXP, SEXP nofs_countSEXP, SEXP nofs_futureSEXP, SEXP methodSEXP, SEXP outlierSEXP, SEXP par0SEXP, SEXP optimizerSEXP, SEXP infoCriterionRefNSEXP, SEXP boundsSEXP, SEXP seasonalPeriodsSEXP, SEXP componentsSEXP, SEXP armaPSEXP, SEXP armaQSEXP, SEXP armaAutoSEXP, SEXP armaMaxOrderSEXP, SEXP armaCriterionSEXP, SEXP cyclesSEXP, SEXP harmonicsOfSEXP, SEXP exactCriteriaSEXP, SEXP minAbsTStatSEXP) {
+Rcpp::List tsengine_modelETS_cpp(Rcpp::NumericVector y, Rcpp::Nullable<Rcpp::NumericMatrix> u, std::vector<std::string> model, bool nofs_empty, bool nofs_is_count, double nofs_count, Rcpp::Nullable<Rcpp::NumericMatrix> nofs_future, std::string method, Rcpp::NumericVector outlier, Rcpp::Nullable<Rcpp::NumericVector> par0, std::string optimizer, int infoCriterionRefN, std::string bounds, std::vector<int> seasonalPeriods, bool components, int armaP, int armaQ, bool armaAuto, int armaMaxOrder, std::string armaCriterion, std::vector<double> cycles, std::vector<double> harmonicsOf, bool exactCriteria, double minAbsTStat, std::string identMethod, bool estimateInitial, bool forecastVarianceDf);
+RcppExport SEXP _tsengine_tsengine_modelETS_cpp(SEXP ySEXP, SEXP uSEXP, SEXP modelSEXP, SEXP nofs_emptySEXP, SEXP nofs_is_countSEXP, SEXP nofs_countSEXP, SEXP nofs_futureSEXP, SEXP methodSEXP, SEXP outlierSEXP, SEXP par0SEXP, SEXP optimizerSEXP, SEXP infoCriterionRefNSEXP, SEXP boundsSEXP, SEXP seasonalPeriodsSEXP, SEXP componentsSEXP, SEXP armaPSEXP, SEXP armaQSEXP, SEXP armaAutoSEXP, SEXP armaMaxOrderSEXP, SEXP armaCriterionSEXP, SEXP cyclesSEXP, SEXP harmonicsOfSEXP, SEXP exactCriteriaSEXP, SEXP minAbsTStatSEXP, SEXP identMethodSEXP, SEXP estimateInitialSEXP, SEXP forecastVarianceDfSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -324,7 +336,10 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< std::vector<double> >::type harmonicsOf(harmonicsOfSEXP);
     Rcpp::traits::input_parameter< bool >::type exactCriteria(exactCriteriaSEXP);
     Rcpp::traits::input_parameter< double >::type minAbsTStat(minAbsTStatSEXP);
-    rcpp_result_gen = Rcpp::wrap(tsengine_modelETS_cpp(y, u, model, nofs_empty, nofs_is_count, nofs_count, nofs_future, method, outlier, par0, optimizer, infoCriterionRefN, bounds, seasonalPeriods, components, armaP, armaQ, armaAuto, armaMaxOrder, armaCriterion, cycles, harmonicsOf, exactCriteria, minAbsTStat));
+    Rcpp::traits::input_parameter< std::string >::type identMethod(identMethodSEXP);
+    Rcpp::traits::input_parameter< bool >::type estimateInitial(estimateInitialSEXP);
+    Rcpp::traits::input_parameter< bool >::type forecastVarianceDf(forecastVarianceDfSEXP);
+    rcpp_result_gen = Rcpp::wrap(tsengine_modelETS_cpp(y, u, model, nofs_empty, nofs_is_count, nofs_count, nofs_future, method, outlier, par0, optimizer, infoCriterionRefN, bounds, seasonalPeriods, components, armaP, armaQ, armaAuto, armaMaxOrder, armaCriterion, cycles, harmonicsOf, exactCriteria, minAbsTStat, identMethod, estimateInitial, forecastVarianceDf));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -359,8 +374,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // tsengine_modelETSauto_cpp
-Rcpp::List tsengine_modelETSauto_cpp(Rcpp::NumericVector y, std::vector<int> seasonalPeriods, std::string method, std::string optimizer, std::string infoCriterion, std::string boxcox, double boxcoxLambda, double boxcoxSearchLower, double boxcoxSearchUpper, int h, Rcpp::Nullable<Rcpp::NumericMatrix> u, std::vector<std::string> inputModels, std::string bounds, bool components, int armaP, int armaQ, bool armaAuto, int armaMaxOrder, std::vector<double> cycles, std::vector<double> harmonicsOf, double minAbsTStat);
-RcppExport SEXP _tsengine_tsengine_modelETSauto_cpp(SEXP ySEXP, SEXP seasonalPeriodsSEXP, SEXP methodSEXP, SEXP optimizerSEXP, SEXP infoCriterionSEXP, SEXP boxcoxSEXP, SEXP boxcoxLambdaSEXP, SEXP boxcoxSearchLowerSEXP, SEXP boxcoxSearchUpperSEXP, SEXP hSEXP, SEXP uSEXP, SEXP inputModelsSEXP, SEXP boundsSEXP, SEXP componentsSEXP, SEXP armaPSEXP, SEXP armaQSEXP, SEXP armaAutoSEXP, SEXP armaMaxOrderSEXP, SEXP cyclesSEXP, SEXP harmonicsOfSEXP, SEXP minAbsTStatSEXP) {
+Rcpp::List tsengine_modelETSauto_cpp(Rcpp::NumericVector y, std::vector<int> seasonalPeriods, std::string method, std::string optimizer, std::string infoCriterion, std::string boxcox, double boxcoxLambda, double boxcoxSearchLower, double boxcoxSearchUpper, int h, Rcpp::Nullable<Rcpp::NumericMatrix> u, std::vector<std::string> inputModels, std::string bounds, bool components, int armaP, int armaQ, bool armaAuto, int armaMaxOrder, std::vector<double> cycles, std::vector<double> harmonicsOf, double minAbsTStat, std::string identMethod, bool dampedTrendOnLog, bool estimateInitial, bool forecastVarianceDf);
+RcppExport SEXP _tsengine_tsengine_modelETSauto_cpp(SEXP ySEXP, SEXP seasonalPeriodsSEXP, SEXP methodSEXP, SEXP optimizerSEXP, SEXP infoCriterionSEXP, SEXP boxcoxSEXP, SEXP boxcoxLambdaSEXP, SEXP boxcoxSearchLowerSEXP, SEXP boxcoxSearchUpperSEXP, SEXP hSEXP, SEXP uSEXP, SEXP inputModelsSEXP, SEXP boundsSEXP, SEXP componentsSEXP, SEXP armaPSEXP, SEXP armaQSEXP, SEXP armaAutoSEXP, SEXP armaMaxOrderSEXP, SEXP cyclesSEXP, SEXP harmonicsOfSEXP, SEXP minAbsTStatSEXP, SEXP identMethodSEXP, SEXP dampedTrendOnLogSEXP, SEXP estimateInitialSEXP, SEXP forecastVarianceDfSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -385,15 +400,56 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< std::vector<double> >::type cycles(cyclesSEXP);
     Rcpp::traits::input_parameter< std::vector<double> >::type harmonicsOf(harmonicsOfSEXP);
     Rcpp::traits::input_parameter< double >::type minAbsTStat(minAbsTStatSEXP);
-    rcpp_result_gen = Rcpp::wrap(tsengine_modelETSauto_cpp(y, seasonalPeriods, method, optimizer, infoCriterion, boxcox, boxcoxLambda, boxcoxSearchLower, boxcoxSearchUpper, h, u, inputModels, bounds, components, armaP, armaQ, armaAuto, armaMaxOrder, cycles, harmonicsOf, minAbsTStat));
+    Rcpp::traits::input_parameter< std::string >::type identMethod(identMethodSEXP);
+    Rcpp::traits::input_parameter< bool >::type dampedTrendOnLog(dampedTrendOnLogSEXP);
+    Rcpp::traits::input_parameter< bool >::type estimateInitial(estimateInitialSEXP);
+    Rcpp::traits::input_parameter< bool >::type forecastVarianceDf(forecastVarianceDfSEXP);
+    rcpp_result_gen = Rcpp::wrap(tsengine_modelETSauto_cpp(y, seasonalPeriods, method, optimizer, infoCriterion, boxcox, boxcoxLambda, boxcoxSearchLower, boxcoxSearchUpper, h, u, inputModels, bounds, components, armaP, armaQ, armaAuto, armaMaxOrder, cycles, harmonicsOf, minAbsTStat, identMethod, dampedTrendOnLog, estimateInitial, forecastVarianceDf));
+    return rcpp_result_gen;
+END_RCPP
+}
+// tsengine_stl_cpp
+Rcpp::List tsengine_stl_cpp(Rcpp::NumericVector y, int period, int seasonalWindow, int seasonalDegree, int trendWindow, int trendDegree, int lowpassWindow, int lowpassDegree, int seasonalJump, int trendJump, int lowpassJump, bool robust, int innerIterations, int outerIterations);
+RcppExport SEXP _tsengine_tsengine_stl_cpp(SEXP ySEXP, SEXP periodSEXP, SEXP seasonalWindowSEXP, SEXP seasonalDegreeSEXP, SEXP trendWindowSEXP, SEXP trendDegreeSEXP, SEXP lowpassWindowSEXP, SEXP lowpassDegreeSEXP, SEXP seasonalJumpSEXP, SEXP trendJumpSEXP, SEXP lowpassJumpSEXP, SEXP robustSEXP, SEXP innerIterationsSEXP, SEXP outerIterationsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type y(ySEXP);
+    Rcpp::traits::input_parameter< int >::type period(periodSEXP);
+    Rcpp::traits::input_parameter< int >::type seasonalWindow(seasonalWindowSEXP);
+    Rcpp::traits::input_parameter< int >::type seasonalDegree(seasonalDegreeSEXP);
+    Rcpp::traits::input_parameter< int >::type trendWindow(trendWindowSEXP);
+    Rcpp::traits::input_parameter< int >::type trendDegree(trendDegreeSEXP);
+    Rcpp::traits::input_parameter< int >::type lowpassWindow(lowpassWindowSEXP);
+    Rcpp::traits::input_parameter< int >::type lowpassDegree(lowpassDegreeSEXP);
+    Rcpp::traits::input_parameter< int >::type seasonalJump(seasonalJumpSEXP);
+    Rcpp::traits::input_parameter< int >::type trendJump(trendJumpSEXP);
+    Rcpp::traits::input_parameter< int >::type lowpassJump(lowpassJumpSEXP);
+    Rcpp::traits::input_parameter< bool >::type robust(robustSEXP);
+    Rcpp::traits::input_parameter< int >::type innerIterations(innerIterationsSEXP);
+    Rcpp::traits::input_parameter< int >::type outerIterations(outerIterationsSEXP);
+    rcpp_result_gen = Rcpp::wrap(tsengine_stl_cpp(y, period, seasonalWindow, seasonalDegree, trendWindow, trendDegree, lowpassWindow, lowpassDegree, seasonalJump, trendJump, lowpassJump, robust, innerIterations, outerIterations));
+    return rcpp_result_gen;
+END_RCPP
+}
+// tsengine_seasonalStrength_cpp
+double tsengine_seasonalStrength_cpp(Rcpp::NumericVector y, int period, int seasonalWindow);
+RcppExport SEXP _tsengine_tsengine_seasonalStrength_cpp(SEXP ySEXP, SEXP periodSEXP, SEXP seasonalWindowSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type y(ySEXP);
+    Rcpp::traits::input_parameter< int >::type period(periodSEXP);
+    Rcpp::traits::input_parameter< int >::type seasonalWindow(seasonalWindowSEXP);
+    rcpp_result_gen = Rcpp::wrap(tsengine_seasonalStrength_cpp(y, period, seasonalWindow));
     return rcpp_result_gen;
 END_RCPP
 }
 
 static const R_CallMethodDef CallEntries[] = {
-    {"_tsengine_tsengine_modelTFauto_cpp", (DL_FUNC) &_tsengine_tsengine_modelTFauto_cpp, 32},
-    {"_tsengine_tsengine_modelTFautoGM_cpp", (DL_FUNC) &_tsengine_tsengine_modelTFautoGM_cpp, 23},
-    {"_tsengine_tsengine_modelTFautoRobust_cpp", (DL_FUNC) &_tsengine_tsengine_modelTFautoRobust_cpp, 38},
+    {"_tsengine_tsengine_modelTFauto_cpp", (DL_FUNC) &_tsengine_tsengine_modelTFauto_cpp, 38},
+    {"_tsengine_tsengine_modelTFautoGM_cpp", (DL_FUNC) &_tsengine_tsengine_modelTFautoGM_cpp, 24},
+    {"_tsengine_tsengine_modelTFautoRobust_cpp", (DL_FUNC) &_tsengine_tsengine_modelTFautoRobust_cpp, 41},
     {"_tsengine_tsengine_boxcox_cpp", (DL_FUNC) &_tsengine_tsengine_boxcox_cpp, 2},
     {"_tsengine_tsengine_boxcoxInv_cpp", (DL_FUNC) &_tsengine_tsengine_boxcoxInv_cpp, 2},
     {"_tsengine_tsengine_guerreroLambda_cpp", (DL_FUNC) &_tsengine_tsengine_guerreroLambda_cpp, 4},
@@ -401,14 +457,16 @@ static const R_CallMethodDef CallEntries[] = {
     {"_tsengine_tsengine_kpssStatistic_cpp", (DL_FUNC) &_tsengine_tsengine_kpssStatistic_cpp, 1},
     {"_tsengine_tsengine_ndiffs_cpp", (DL_FUNC) &_tsengine_tsengine_ndiffs_cpp, 4},
     {"_tsengine_tsengine_nsdiffs_cpp", (DL_FUNC) &_tsengine_tsengine_nsdiffs_cpp, 5},
-    {"_tsengine_tsengine_modelTF_cpp", (DL_FUNC) &_tsengine_tsengine_modelTF_cpp, 17},
+    {"_tsengine_tsengine_modelTF_cpp", (DL_FUNC) &_tsengine_tsengine_modelTF_cpp, 19},
     {"_tsengine_tsengine_cmlGradient_cpp", (DL_FUNC) &_tsengine_tsengine_cmlGradient_cpp, 4},
     {"_tsengine_tsengine_emlGradient_cpp", (DL_FUNC) &_tsengine_tsengine_emlGradient_cpp, 4},
     {"_tsengine_tsengine_armaExact_cpp", (DL_FUNC) &_tsengine_tsengine_armaExact_cpp, 4},
-    {"_tsengine_tsengine_modelETS_cpp", (DL_FUNC) &_tsengine_tsengine_modelETS_cpp, 24},
+    {"_tsengine_tsengine_modelETS_cpp", (DL_FUNC) &_tsengine_tsengine_modelETS_cpp, 27},
     {"_tsengine_tsengine_harmonicCandidates_cpp", (DL_FUNC) &_tsengine_tsengine_harmonicCandidates_cpp, 1},
     {"_tsengine_tsengine_etsComponents_cpp", (DL_FUNC) &_tsengine_tsengine_etsComponents_cpp, 9},
-    {"_tsengine_tsengine_modelETSauto_cpp", (DL_FUNC) &_tsengine_tsengine_modelETSauto_cpp, 21},
+    {"_tsengine_tsengine_modelETSauto_cpp", (DL_FUNC) &_tsengine_tsengine_modelETSauto_cpp, 25},
+    {"_tsengine_tsengine_stl_cpp", (DL_FUNC) &_tsengine_tsengine_stl_cpp, 14},
+    {"_tsengine_tsengine_seasonalStrength_cpp", (DL_FUNC) &_tsengine_tsengine_seasonalStrength_cpp, 3},
     {NULL, NULL, 0}
 };
 
