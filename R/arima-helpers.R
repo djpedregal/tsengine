@@ -23,6 +23,11 @@
 #'
 #' @return A numeric vector the same length as \code{y}/\code{w}.
 #'
+#' @examples
+#' w <- boxcox(AirPassengers, lambda = 0)            # log(AirPassengers)
+#' all.equal(boxcox_inv(w, lambda = 0), as.numeric(AirPassengers))
+#' head(boxcox(AirPassengers, lambda = 0.5))
+#'
 #' @export
 boxcox <- function(y, lambda) {
   as.vector(tsengine_boxcox_cpp(as.numeric(y), as.numeric(lambda)))
@@ -60,6 +65,8 @@ boxcox_inv <- function(w, lambda) {
 #' @param lower,upper Search range. Defaults \code{-1}/\code{2}.
 #'
 #' @return A single number, the estimated lambda.
+#' @examples
+#' guerrero_lambda(AirPassengers, period = 12)
 #' @export
 guerrero_lambda <- function(y, period, lower = -1.0, upper = 2.0) {
   tsengine_guerreroLambda_cpp(as.numeric(y), as.integer(period)[1], as.numeric(lower), as.numeric(upper))
@@ -85,6 +92,8 @@ guerrero_lambda <- function(y, period, lower = -1.0, upper = 2.0) {
 #' @return A list: \code{prefer_logs} (logical), \code{score_levels} and
 #'   \code{score_log} (the compared sums of squares, the latter already
 #'   Jacobian-corrected), \code{geometric_mean}, and \code{lambda} (0 or 1).
+#' @examples
+#' log_level_test(AirPassengers, seasonal_periods = 12)$lambda   # logs
 #' @export
 log_level_test <- function(y, seasonal_periods = integer(0),
                          optimizer = c("trustregion", "armijo", "fletcher")) {
@@ -104,6 +113,9 @@ log_level_test <- function(y, seasonal_periods = integer(0),
 #'
 #' @param x Numeric vector, at least 2 finite observations.
 #' @return A single number, the KPSS statistic.
+#' @examples
+#' kpss_statistic(Nile)          # above the 5 percent critical value, 0.463
+#' kpss_statistic(diff(Nile))
 #' @export
 kpss_statistic <- function(x) {
   tsengine_kpssStatistic_cpp(as.numeric(x))
@@ -139,6 +151,11 @@ kpss_statistic <- function(x) {
 #'   only).
 #'
 #' @return A single integer, the selected differencing order.
+#'
+#' @examples
+#' y <- log(AirPassengers)
+#' nsdiffs(y, s = 12)
+#' ndiffs(diff(y, lag = 12))
 #'
 #' @export
 ndiffs <- function(y, min_d = 0, max_d = 2, critical_value05 = 0.463) {

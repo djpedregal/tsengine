@@ -45,3 +45,9 @@ or multiple seasonal periods; see \code{\link{tf}}'s Details.
 Both are what \code{tf()} calls internally for its own
 \code{d}/seasonal \code{D} decisions; exposed standalone for direct use.
 }
+\examples{
+y <- log(AirPassengers)
+nsdiffs(y, s = 12)
+ndiffs(diff(y, lag = 12))
+
+}

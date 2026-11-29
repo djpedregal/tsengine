@@ -34,3 +34,6 @@ multiplied by the squared geometric mean of \code{y} (the Jacobian of the
 log transform) so that both are on the same scale. This is what
 \code{boxcox = "loglevel"} uses in \code{\link{tf}} and \code{\link{ets}}.
 }
+\examples{
+log_level_test(AirPassengers, seasonal_periods = 12)$lambda   # logs
+}

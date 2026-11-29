@@ -326,7 +326,6 @@
 #' @seealso \code{\link{tf}} for ARIMA / transfer-function models.
 #'
 #' @examples
-#' \donttest{
 #' y <- log(AirPassengers)
 #'
 #' # A given type: additive trend and seasonal
@@ -369,7 +368,6 @@
 #' fit10 <- ets(y, harmonics = "auto")
 #' fit10$harmonics
 #' fit10$harmonic_selection$tried
-#' }
 #'
 #' @export
 ets <- function(y, u = NULL, model = NULL, h = NULL,
@@ -747,14 +745,12 @@ ets_fit_periods <- function(code, periods) {
 #'   is the ARMA error (see \code{\link{ets}}).
 #'
 #' @examples
-#' \donttest{
 #' fit <- ets(AirPassengers, model = "AA", boxcox = "fixed",
 #'            boxcox_lambda = 0)                    # fast: no decomposition
 #' comp <- components(fit)                          # log scale
 #' head(comp)
 #' head(components(fit, scale = "original"))        # passengers
 #' fit$comp <- comp                                 # to keep it in the fit
-#' }
 #'
 #' @export
 components <- function(object, ...) UseMethod("components")

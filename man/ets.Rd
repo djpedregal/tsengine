@@ -383,7 +383,6 @@ estimated exactly as if it had been given (so \code{method},
 estimated by \code{method_ident}, not by \code{method}.
 }
 \examples{
-\donttest{
 y <- log(AirPassengers)
 
 # A given type: additive trend and seasonal
@@ -426,7 +425,6 @@ fit9 <- ets(y, model = "NT", harmonics = c(12, 6), arma = c(1, 0))
 fit10 <- ets(y, harmonics = "auto")
 fit10$harmonics
 fit10$harmonic_selection$tried
-}
 
 }
 \seealso{

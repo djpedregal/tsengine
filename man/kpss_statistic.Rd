@@ -19,3 +19,7 @@ null of level stationarity. \code{\link{ndiffs}} (and, internally,
 compares this against a critical value; exposed standalone for direct
 use/testing.
 }
+\examples{
+kpss_statistic(Nile)          # above the 5 percent critical value, 0.463
+kpss_statistic(diff(Nile))
+}

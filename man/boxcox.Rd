@@ -37,3 +37,9 @@ This name also exists in the \pkg{MASS} package, for an unrelated
   both packages are attached, whichever was loaded last wins; use
   \code{tsengine::boxcox()} to disambiguate.
 }
+\examples{
+w <- boxcox(AirPassengers, lambda = 0)            # log(AirPassengers)
+all.equal(boxcox_inv(w, lambda = 0), as.numeric(AirPassengers))
+head(boxcox(AirPassengers, lambda = 0.5))
+
+}

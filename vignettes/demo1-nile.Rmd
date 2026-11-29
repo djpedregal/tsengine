@@ -121,37 +121,41 @@ vignette. Without a model, `tf()` then identifies the model and the outliers
 together: it alternates outlier detection and automatic identification, so that
 a shift does not distort the choice of the model. The outliers found are
 parameters of the final model, named after their type and observation:
-`LS29` is a level shift at observation 29, the year 1899.
+`LS29`, for instance, is a level shift at observation 29, the year 1899.
 
 ```{r tf-outliers}
 mTFo <- tf(y, outlier = 3.2)
 mTFo
 ```
 
-The identified model is white noise around a constant mean, plus a level
-shift in 1899 and two transitory changes. No difference is needed any more:
-once the shift is in the model, the level is constant. (The table gives the
-estimates of the final model, with all the outliers in it: the transitory
-changes passed the 3.2 threshold when they were detected, but estimated
-jointly with the level shift their t statistics fall to about 2.)
+On the whole sample, at this threshold, `tf()` finds no outlier: the
+identified model is a first-order moving average around a constant mean,
+ARIMA(0,0,1). It needs no difference, so it too rejects the random walk of
+the model by hand, but it has no level shift to account for the drop at the
+turn of the century. The mean, estimated over the whole sample, lies between
+the levels before and after the drop, the shift's t statistic stays below
+3.2, and the positively correlated noise takes up the long runs above and
+below the mean. (On the shorter sample used at the end of this vignette, the
+same call does find the shift.)
 
-`ets()` with outliers reaches the same conclusion in its own terms:
+`ets()` with outliers does find it:
 
 ```{r ets-outliers}
 mETSo <- ets(y, outlier = 3.2)
 mETSo
 ```
 
-It keeps the `NN` type and finds the same level shift, plus an additive
-outlier in 1913. Its smoothing
+It keeps the `NN` type and finds a level shift in 1899, `LS29`, plus an
+additive outlier in 1913. Its smoothing
 constant falls to its lower bound, `r sprintf("%.4f", mETSo$par[1])`: the
 level stops being updated, which makes it constant. (The table's warning about
 a possible AR/MA cancellation says the same in ARIMA terms: with $\alpha$ near
 zero the moving average $1 - (1-\alpha)B$ nearly cancels the difference $1-B$.)
 
-So both models with outliers tell the same story: a constant mean that dropped
-once, plus noise. The random walk of the local level was the models' way of
-tracking a break they did not know about. The decomposition of the Exponential
+So both models with outliers reject the random walk, each in its own way:
+`tf()` with correlated noise around a single mean, `ets()` with a constant
+level that dropped once, plus noise. The random walk of the local level was
+its way of tracking a break it did not know about. The decomposition of the Exponential
 Smoothing fit, computed from the fit by `components()` (with the data's
 dates; `scale = "original"` takes it from the Box-Cox scale the model was
 fitted on back to the scale of the data), shows the level, now constant, plus
@@ -186,11 +190,14 @@ hstdpy <- do.call(cbind, lapply(fits, `[[`, "stdpy"))
 colnames(hpy) <- names(fits)
 ```
 
-The shorter sample leads to the same models, with two differences on the
-Exponential Smoothing side: Guerrero's $\lambda$ is now
-`r sprintf("%.2f", fits[["ets automatic"]]$boxcox_lambda)`, and the search
-with outliers adds additive outliers in 1877 and 1888 and a transitory change
-in 1881 to the level shift and the 1913 outlier.
+Without outliers, the shorter sample leads to the same models; Guerrero's
+$\lambda$ is now
+`r sprintf("%.2f", fits[["ets automatic"]]$boxcox_lambda)`. The searches
+with outliers change. `tf()` now finds the 1899 level shift, and with it
+the model of a constant level that dropped once: white noise around a
+constant mean, plus the shift and two transitory changes, in 1878 and 1892.
+`ets()` adds additive outliers in 1877 and 1888 and a transitory change in
+1881 to the level shift and the 1913 outlier.
 
 `faccuracy()` computes the point-forecast errors (bias is forecast minus
 actual) and, from the forecast standard deviations, the coverage, mean width

@@ -6,6 +6,11 @@
 #'
 #' @param x A \code{"tsengine_fit"} object, as returned by \code{\link{tf}}.
 #' @param ... Ignored.
+#' @return \code{x}, invisibly. Called for its side effect: the report is
+#'   printed to the console.
+#' @examples
+#' fit <- tf(log(AirPassengers), model = "(1+ma1*B)(1+sma1*B12)/(1-B)(1-B12)")
+#' print(fit)
 #' @export
 print.tsengine_fit <- function(x, ...) {
   print_fit_header(x)
@@ -34,8 +39,16 @@ print_fit_header <- function(x) {
 
 #' Summarize a fitted transfer-function model
 #'
+#' Prints the estimation report, as \code{print}, followed by a line with the
+#' information criteria.
+#'
 #' @param object A \code{"tsengine_fit"} object, as returned by \code{\link{tf}}.
 #' @param ... Ignored.
+#' @return \code{object}, invisibly. Called for its side effect: the report
+#'   is printed to the console.
+#' @examples
+#' fit <- tf(log(AirPassengers), model = "(1+ma1*B)(1+sma1*B12)/(1-B)(1-B12)")
+#' summary(fit)
 #' @export
 summary.tsengine_fit <- function(object, ...) {
   print_fit_header(object)
@@ -73,6 +86,11 @@ print.tsengine_auto <- function(x, ...) {
 #'
 #' @param x A \code{"tsengine_fit"} object, as returned by \code{\link{tf}}.
 #' @param ... Passed on to the underlying \code{plot()} call.
+#' @return \code{x}, invisibly. Called for its side effect: the plot.
+#' @examples
+#' fit <- tf(log(AirPassengers), model = "(1+ma1*B)(1+sma1*B12)/(1-B)(1-B12)",
+#'           h = 24)
+#' plot(fit)
 #' @export
 plot.tsengine_fit <- function(x, ...) {
   y0 <- as.numeric(x$y0)
@@ -122,6 +140,13 @@ plot.tsengine_fit <- function(x, ...) {
 #'   \code{\link{ets}}.
 #' @param ... Ignored by \code{print}/\code{summary}; passed to
 #'   \code{plot()} by \code{plot}.
+#' @return \code{x} (or \code{object}), invisibly. Called for their side
+#'   effects: the report printed to the console, or the plot.
+#' @examples
+#' fit <- ets(log(AirPassengers), model = "AA", boxcox = "none")
+#' print(fit)
+#' summary(fit)
+#' plot(fit)
 #' @name tsengine_ets-methods
 NULL
 
@@ -193,11 +218,9 @@ print.tsengine_ets_auto <- function(x, ...) {
 #'   \code{residuals}), else a numeric vector.
 #'
 #' @examples
-#' \donttest{
 #' fit <- tf(log(AirPassengers), model = c("(1+ma1*B)(1+sma1*B12)/(1-B)(1-B12)"), h = NULL)
 #' r <- residuals(fit)
 #' acf(r)
-#' }
 #'
 #' @method residuals tsengine_fit
 #' @export

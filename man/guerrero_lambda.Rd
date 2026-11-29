@@ -36,3 +36,6 @@ values. \code{\link{tf}} calls this internally when its
 documented extension -- Guerrero's method is defined for a single
 period).
 }
+\examples{
+guerrero_lambda(AirPassengers, period = 12)
+}

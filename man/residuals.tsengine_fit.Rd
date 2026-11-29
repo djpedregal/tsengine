@@ -42,10 +42,8 @@ differencing, have none, and the residuals are aligned with the end of
 \code{y}. They are \code{NA} at missing observations.
 }
 \examples{
-\donttest{
 fit <- tf(log(AirPassengers), model = c("(1+ma1*B)(1+sma1*B12)/(1-B)(1-B12)"), h = NULL)
 r <- residuals(fit)
 acf(r)
-}
 
 }

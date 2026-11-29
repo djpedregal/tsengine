@@ -5,6 +5,17 @@
 #include <cstdio>
 #include <vector>
 
+// Console output of the iteration traces (only with verbose output): R's
+// own Rprintf inside the R package (Rcpp is always included there, see its
+// Makevars), where compiled code must not write to stdout; printf in
+// standalone builds.
+#if defined(RCPP_VERSION)
+#include <R_ext/Print.h>
+#define QNPP_PRINTF Rprintf
+#else
+#define QNPP_PRINTF std::printf
+#endif
+
 namespace qnpp {
 
 using namespace arma;
@@ -135,8 +146,8 @@ int quasiNewton(
   iHess /= norm(gradNew);
   // Head of table
   if (verbose) {
-    printf(" Iter FunEval  Objective       Step\n");
-    printf("%5.0i %5.0i %12.5f %12.5f\n", nIter, nOverallFuns, objNew, 1.0);
+    QNPP_PRINTF(" Iter FunEval  Objective       Step\n");
+    QNPP_PRINTF("%5.0i %5.0i %12.5f %12.5f\n", nIter, nOverallFuns, objNew, 1.0);
   }
   // Main loop
   do {
@@ -197,7 +208,7 @@ int quasiNewton(
     }
     // Verbose
     if (verbose) {
-      printf("%5.0i %5.0i %12.5f %12.5f\n", nIter, nOverallFuns, objNew,
+      QNPP_PRINTF("%5.0i %5.0i %12.5f %12.5f\n", nIter, nOverallFuns, objNew,
              alpha_i);
     }
     // Stop Criteria
@@ -322,7 +333,7 @@ void lineSearchFletcher(
   nFuns = 0;
   if (dfi(0) > 0) {
     if (verbose)
-      printf("Wrong descent condition!!\n");
+      QNPP_PRINTF("Wrong descent condition!!\n");
     return;
   }
   if (std::isnan(fi(0))) {
@@ -467,7 +478,7 @@ void lineSearchFletcher(
       }
       if ((ai(k) - alpha(k)) * dfa(k) <= sqrt(1e-20)) {
         if (verbose)
-          printf("Warning: round-off error, stop line search!!\n");
+          QNPP_PRINTF("Warning: round-off error, stop line search!!\n");
         return;
       }
     }
@@ -741,8 +752,8 @@ int trustRegion(
       delta = std::min(delta, 0.1 * width);
   }
   if (verbose) {
-    printf(" Iter FunEval  Objective         Delta\n");
-    printf("%5.0i %5.0i %12.5f %12.5f\n", nIter, nOverallFuns, objNew, delta);
+    QNPP_PRINTF(" Iter FunEval  Objective         Delta\n");
+    QNPP_PRINTF("%5.0i %5.0i %12.5f %12.5f\n", nIter, nOverallFuns, objNew, delta);
   }
   do {
     nIter++;
@@ -902,7 +913,7 @@ int trustRegion(
     }
 
     if (verbose) {
-      printf("%5.0i %5.0i %12.5f %12.5f\n", nIter, nOverallFuns, objNew,
+      QNPP_PRINTF("%5.0i %5.0i %12.5f %12.5f\n", nIter, nOverallFuns, objNew,
              delta);
     }
   } while (!flag);
@@ -963,7 +974,7 @@ GlobalSearchResult globalSearch(
   std::vector<FoundMinimum> foundMinima;
   foundMinima.push_back({xBest, basinRadius});
   if (verbose)
-    printf("local solve %3d (from x0)  obj = %.6g\n", result.nLocalSolves,
+    QNPP_PRINTF("local solve %3d (from x0)  obj = %.6g\n", result.nLocalSolves,
            objBest);
 
   // Stage 1: scatter numTrialPoints points uniformly at random within
@@ -1033,7 +1044,7 @@ GlobalSearchResult globalSearch(
     runLocalSolve(solver, objFun, gradFun, inputs, x, obj, flag);
     result.nLocalSolves++;
     if (verbose)
-      printf("local solve %3d (trial obj %10.4g)  obj = %.6g\n",
+      QNPP_PRINTF("local solve %3d (trial obj %10.4g)  obj = %.6g\n",
              result.nLocalSolves, trialObj(order(k)), obj);
 
     // If this converged to an already-known minimum, that minimum's

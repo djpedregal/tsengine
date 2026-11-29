@@ -57,13 +57,11 @@ the initial state and the errors at missing observations estimated by
 least squares.
 }
 \examples{
-\donttest{
 fit <- ets(AirPassengers, model = "AA", boxcox = "fixed",
            boxcox_lambda = 0)                    # fast: no decomposition
 comp <- components(fit)                          # log scale
 head(comp)
 head(components(fit, scale = "original"))        # passengers
 fit$comp <- comp                                 # to keep it in the fit
-}
 
 }

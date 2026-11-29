@@ -11,6 +11,15 @@
 
 \item{...}{Ignored.}
 }
+\value{
+\code{object}, invisibly. Called for its side effect: the report
+  is printed to the console.
+}
 \description{
-Summarize a fitted transfer-function model
+Prints the estimation report, as \code{print}, followed by a line with the
+information criteria.
+}
+\examples{
+fit <- tf(log(AirPassengers), model = "(1+ma1*B)(1+sma1*B12)/(1-B)(1-B12)")
+summary(fit)
 }

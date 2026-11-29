@@ -20,10 +20,20 @@
 \item{...}{Ignored by \code{print}/\code{summary}; passed to
 \code{plot()} by \code{plot}.}
 }
+\value{
+\code{x} (or \code{object}), invisibly. Called for their side
+  effects: the report printed to the console, or the plot.
+}
 \description{
 \code{print} shows the estimation report (preceded, for automatically
 selected types, by the selected type; its header shows the Box-Cox lambda
 when a transform was applied); \code{summary} adds the information criteria;
 \code{plot} draws the series with its forecasts and an approximate 95\%
 interval (same as for \code{"tsengine_fit"}).
+}
+\examples{
+fit <- ets(log(AirPassengers), model = "AA", boxcox = "none")
+print(fit)
+summary(fit)
+plot(fit)
 }

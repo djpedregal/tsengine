@@ -402,7 +402,6 @@
 #'   \code{\link{ndiffs}}, \code{\link{nsdiffs}}, \code{\link{guerrero_lambda}}.
 #'
 #' @examples
-#' \donttest{
 #' y <- log(box_jenkins_airpas)
 #'
 #' # A given model: the airline model
@@ -418,9 +417,9 @@
 #' fit3$auto$noise_orders
 #'
 #' # Automatic noise model with a fixed transfer function for one input
+#' set.seed(1)
 #' x <- cumsum(rnorm(length(y)))
 #' fit4 <- tf(y + 0.5 * x, u = x, model = c(NA, "(w0)"), seasonal_periods = 12)
-#' }
 #'
 #' @export
 tf <- function(y, u = NULL, model = NULL, h = default_horizon(seasonal_periods),

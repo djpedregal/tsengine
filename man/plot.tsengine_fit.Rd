@@ -11,6 +11,9 @@
 
 \item{...}{Passed on to the underlying \code{plot()} call.}
 }
+\value{
+\code{x}, invisibly. Called for its side effect: the plot.
+}
 \description{
 Plots the observed series together with the forecasts \code{py} and their
 forecast intervals (\code{lower}/\code{upper}, one pair of dashed lines
@@ -18,4 +21,9 @@ per level; the widest is the lightest). When the fit filled missing
 values or corrected outliers, the interpolated / outlier-adjusted series
 \code{y0} is drawn too, in grey. With a Box-Cox transform everything is on
 the original scale.
+}
+\examples{
+fit <- tf(log(AirPassengers), model = "(1+ma1*B)(1+sma1*B12)/(1-B)(1-B12)",
+          h = 24)
+plot(fit)
 }

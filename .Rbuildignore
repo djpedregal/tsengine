@@ -1,6 +1,10 @@
 ^.*\.Rproj$
 ^\.Rproj\.user$
 ^\.Rhistory$
+^.*\.Rhistory$
+^[^/]+\.pdf$
+^[^/]+\.docx?$
+^cran-comments\.md$
 ^[A-Z]+\.md$
 ^main\.R$
 ^demo[0-9]+\.m$

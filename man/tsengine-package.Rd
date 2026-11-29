@@ -8,7 +8,7 @@
 \description{
 \if{html}{\figure{logo.png}{options: style='float: right' alt='logo' width='120'}}
 
-Fits Box-Jenkins ARIMA and multi-input transfer-function models by (conditional or exact) maximum likelihood, with automatic detection of additive (AO), innovative (IO), level-shift (LS) and transitory-change (TC) outliers, automatic ARIMA order identification with any number of seasonal periods, and reduced form Exponential Smoothing. The estimation engine is written in C++ on top of 'Armadillo', with a bundled quasi-Newton/trust-region optimizer.
+Fits Box-Jenkins ARIMA and multi-input transfer-function models by conditional or exact maximum likelihood, with automatic detection of additive, innovative, level-shift and transitory-change outliers (Chen and Liu (1993) \doi{10.1080/01621459.1993.10594321}), automatic ARIMA identification with any number of seasonal periods (Hyndman and Khandakar (2008) \doi{10.18637/jss.v027.i03}), optionally robust to outliers (Gómez and Maravall (2001) \doi{10.1002/9781118032978.ch7}), and Exponential Smoothing fitted through its ARIMA reduced form. The estimation engine is written in C++ on top of 'Armadillo', with a bundled quasi-Newton/trust-region optimizer.
 }
 \seealso{
 Useful links:
