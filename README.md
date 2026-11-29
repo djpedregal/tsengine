@@ -14,17 +14,21 @@ optimizer.
   `"(1+a1*B)(1+a12*B12)/(1-B)(1-B12)"`, or given by their orders.
   Coefficients can be expressions of parameters, which imposes constraints
   by reparametrization.
-- **Automatic identification**: stepwise SARIMA search
+- **Automatic identification**: stepwise ARIMA search
   (Hyndman & Khandakar, 2008), generalized to any number of seasonal
   periods. Combined with outlier detection, it switches to an outlier-robust
-  identification (Gómez & Maravall, 2001).
+  identification (Gómez & Maravall, 2001). The search can be scored by
+  Hannan-Rissanen regressions, conditional or exact maximum likelihood
+  (`method_ident`), independently of how the final model is estimated
+  (`method`).
 - **Outlier detection**: additive (AO), innovative (IO), level-shift (LS)
   and transitory-change (TC) outliers.
 - **Exponential Smoothing** (`ets()`): simple, Holt and damped trend, with
   no, additive or trigonometric seasonality. Supports several seasonal
   periods, ARMA errors, inputs and outliers. The type is selected
   automatically, and `components()` decomposes the series into level,
-  slope, seasonal and irregular components.
+  slope, seasonal and irregular components, on the model's scale or back
+  on the original one.
 - **Exact likelihood and forecasts** that agree with `stats::arima`.
   Missing values are handled inside the likelihood.
 - **Box-Cox transforms** (fixed, Guerrero's method, or a log/level test),
@@ -60,8 +64,10 @@ plot(fit)
 fit2 <- tf(log(box_jenkins_airpas),
            model = "(1+a1*B)(1+a12*B12)/(1-B)(1-B12)")
 
-# Outlier detection: the Nile's 1899 level shift is found (LS29)
-fit3 <- tf(nile_river, outlier = 3.2)
+# Outlier detection on an IMA(1,1): the Nile's
+# 1899 level shift is found (LS29)
+fit3 <- tf(nile_river, model = "(1+ma1*B)/(1-B)",
+           outlier = 3.2)
 
 # Exponential Smoothing, type selected automatically, then decomposed
 fit4 <- ets(box_jenkins_airpas)
