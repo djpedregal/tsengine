@@ -5,7 +5,7 @@ This is a new submission.
 ## Test environments
 
 * local: Windows 11 x64, R 4.6.0 (ucrt), Rtools45 (GCC 14.3.0)
-* win-builder: R-devel and R-release
+* win-builder: R-devel and R-release (R 4.6.2)
 
 ## R CMD check results
 
@@ -13,6 +13,11 @@ This is a new submission.
 
 * checking CRAN incoming feasibility ... NOTE
   New submission
+
+  Possibly misspelled words in DESCRIPTION: Hyndman, Khandakar, Liu,
+  Maravall, mez. These are authors' surnames in the cited references
+  (Chen and Liu; Hyndman and Khandakar; Gómez and Maravall -- "mez" is
+  the end of "Gómez"), not misspellings.
 
 ## Notes
 
