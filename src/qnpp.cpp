@@ -373,7 +373,7 @@ void lineSearchFletcher(
       bi(i) = alpha(i);
       break;
     }
-    if (abs(dfi(i)) <= -sigma * dfi(0)) {
+    if (std::abs(dfi(i)) <= -sigma * dfi(0)) {
       return;
     } else if (dfi(i) >= 0) {
       ai(i) = alpha(i);
@@ -466,7 +466,7 @@ void lineSearchFletcher(
       ai(k + 1) = ai(k);
       bi(k + 1) = alpha(k);
     } else {
-      if (abs(dfi(k)) <= -sigma * dfi(0)) {
+      if (std::abs(dfi(k)) <= -sigma * dfi(0)) {
         alpha_i = alpha(k);
         return;
       }
